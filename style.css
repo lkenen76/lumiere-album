@@ -1,4 +1,4 @@
-/* 光影集 · Lumière — SillyTavern Native Extension Styles */
+/* 光影集 · Lumière — SillyTavern Native Extension Styles (v1.20.0) */
 #lumiere-st-overlay {
   position: fixed;
   inset: 0;
@@ -26,52 +26,137 @@
   background: transparent;
 }
 
-/* Extension Menu Item */
-#lumiere_ext_menu_item {
+/* 魔法棒菜单入口 */
+#lumiere_ext_menu_item,
+#lumiere_ext_studio_item {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-/* Chat Image Quick-Save Floating Pill */
-.lumiere-img-wrap {
-  position: relative;
-  display: inline-block;
-  max-width: 100%;
+/* 楼层图片右上角独立覆盖层（不受 parent overflow:hidden 或 flex/a 标签影响） */
+.lumiere-mes-overlay {
+  position: absolute !important;
+  inset: 0 !important;
+  pointer-events: none !important;
+  z-index: 40 !important;
+  overflow: visible !important;
 }
-.lumiere-quick-save-btn {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 12;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  background: rgba(24, 23, 21, 0.58);
-  color: #FAF8F4;
-  font-size: 11.5px;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-  letter-spacing: 0.03em;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  cursor: pointer;
-  opacity: 0.84;
-  transition: opacity 160ms ease, transform 160ms ease, background 160ms ease;
+.lumiere-img-pill {
+  position: absolute !important;
+  transform: translateX(-100%) !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0 !important;
+  padding: 2px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.3) !important;
+  background: rgba(24, 23, 21, 0.62) !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24) !important;
+  pointer-events: auto !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  white-space: nowrap !important;
+  line-height: 1 !important;
+  transition: opacity 150ms ease, transform 150ms ease !important;
 }
-.lumiere-quick-save-btn:hover,
-.lumiere-quick-save-btn:active {
-  opacity: 1;
-  background: rgba(24, 23, 21, 0.82);
-  transform: scale(0.95);
+.lumiere-img-pill button {
+  all: unset !important;
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 3px !important;
+  height: 22px !important;
+  padding: 0 8px !important;
+  border-radius: 999px !important;
+  color: #FAF8F4 !important;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  letter-spacing: 0.02em !important;
+  cursor: pointer !important;
+  -webkit-tap-highlight-color: transparent !important;
+}
+.lumiere-img-pill button:active {
+  background: rgba(255, 255, 255, 0.22) !important;
+}
+.lumiere-img-pill button svg {
+  width: 12px !important;
+  height: 12px !important;
+  stroke: currentColor !important;
+  fill: none !important;
+  stroke-width: 1.9 !important;
+  stroke-linecap: round !important;
+  stroke-linejoin: round !important;
+  flex-shrink: 0 !important;
+}
+.lumiere-img-pill .lumiere-pill-sep {
+  width: 1px !important;
+  height: 12px !important;
+  background: rgba(255, 255, 255, 0.25) !important;
+  flex-shrink: 0 !important;
+}
+/* 窄图（如柏宝绘双列/三列网格）自动收缩为纯图标小胶囊 */
+.lumiere-img-pill.compact button {
+  width: 24px !important;
+  height: 22px !important;
+  padding: 0 !important;
+}
+.lumiere-img-pill.compact button span {
+  display: none !important;
 }
 
-/* Extension Settings Panel */
+/* 可选悬浮入口球（默认关闭，可在扩展设置开启） */
+#lumiere-fab {
+  position: fixed;
+  right: 14px;
+  bottom: 92px;
+  z-index: 9990;
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  background: rgba(28, 27, 25, 0.68);
+  color: #FAF8F4;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: none;
+  padding: 0;
+}
+#lumiere-fab.show {
+  display: flex;
+}
+#lumiere-fab svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 扩展设置面板 */
 .lumiere-st-settings {
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 6px 2px;
+}
+.lumiere-st-btn-row {
+  display: flex;
+  gap: 8px;
+}
+.lumiere-st-btn-row button {
+  flex: 1;
 }
 .lumiere-st-row {
   display: flex;
@@ -82,4 +167,23 @@
 .lumiere-st-row input[type="text"] {
   flex: 1;
   min-width: 0;
+}
+.lumiere-qr-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(128, 128, 128, 0.1);
+  font-size: 12px;
+}
+.lumiere-qr-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lumiere-qr-item code {
+  font-size: 12px;
+  opacity: 0.9;
 }
