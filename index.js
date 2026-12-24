@@ -76,17 +76,40 @@ function normalizeSourceKey(url, folder = '', filename = '') {
   }
 }
 
-function extractItemTimestamp(item) {
-  if (!item || typeof item !== 'object') return 0;
-  for (const k of ['mtimeMs', 'mtime', 'lastModified', 'modified', 'createdAt', 'created', 'date', 'timestamp']) {
-    const v = item[k];
-    if (typeof v === 'number' && v > 0) return v;
-    if (typeof v === 'string') {
-      const parsed = Date.parse(v);
-      if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+function parseTimestampFromFilename(name) {
+  if (!name) return 0;
+  const s = decodeURIComponent(String(name));
+  // 1) 常见 YYYYMMDD_HHMMSS / YYYY-MM-DD-HH-mm-ss
+  let m = /(20\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:[-_T\s]([0-2]\d)[-_: ]?([0-5]\d)(?:[-_: ]?([0-5]\d))?)?/.exec(s);
+  if (m) {
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const hh = Number(m[4] || 0), mm = Number(m[5] || 0), ss = Number(m[6] || 0);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      const dt = new Date(y, mo - 1, d, hh, mm, ss);
+      if (!Number.isNaN(dt.getTime())) return dt.getTime();
     }
   }
+  // 2) 13位毫秒级时间戳 (2020-2035 区间)
+  m = /(?:^|[^\d])(1[6-9]\d{11}|20\d{11})(?:[^\d]|$)/.exec(s);
+  if (m) return Number(m[1]);
+  // 3) 10位秒级时间戳
+  m = /(?:^|[^\d])(1[6-9]\d{8}|20\d{8})(?:[^\d]|$)/.exec(s);
+  if (m) return Number(m[1]) * 1000;
   return 0;
+}
+
+function extractItemTimestamp(item, fallbackName = '') {
+  if (item && typeof item === 'object') {
+    for (const k of ['mtimeMs', 'mtime', 'lastModified', 'modified', 'createdAt', 'created', 'date', 'timestamp']) {
+      const v = item[k];
+      if (typeof v === 'number' && v > 0) return v < 1e12 ? v * 1000 : v;
+      if (typeof v === 'string') {
+        const parsed = Date.parse(v);
+        if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+      }
+    }
+  }
+  return parseTimestampFromFilename(fallbackName);
 }
 
 function resolveImageUrl(folder, item, dirIndex = 0) {
@@ -94,19 +117,20 @@ function resolveImageUrl(folder, item, dirIndex = 0) {
     ? item
     : (item?.path || item?.src || item?.url || item?.name || '');
   if (!raw) return null;
-  const ts = extractItemTimestamp(item);
+  const cleanName = raw.split('/').pop()?.split('?')[0] || 'image';
+  const ts = extractItemTimestamp(item, cleanName);
   if (/^(https?:|data:|blob:)/i.test(raw)) {
-    return { url: raw, name: raw.split('/').pop() || 'image', sourceKey: normalizeSourceKey(raw), ts, dirIndex };
+    return { url: raw, name: cleanName, sourceKey: normalizeSourceKey(raw), ts, dirIndex };
   }
   if (raw.startsWith('/')) {
-    return { url: raw, name: raw.split('/').pop() || 'image', sourceKey: normalizeSourceKey(raw), ts, dirIndex };
+    return { url: raw, name: cleanName, sourceKey: normalizeSourceKey(raw), ts, dirIndex };
   }
   if (raw.startsWith('user/images/')) {
     const url = '/' + raw;
-    return { url, name: raw.split('/').pop() || 'image', sourceKey: normalizeSourceKey(url), ts, dirIndex };
+    return { url, name: cleanName, sourceKey: normalizeSourceKey(url), ts, dirIndex };
   }
   const url = `/user/images/${encodeURIComponent(folder)}/${encodeURIComponent(raw)}`;
-  return { url, name: raw, sourceKey: normalizeSourceKey(url, folder, raw), ts, dirIndex };
+  return { url, name: cleanName, sourceKey: normalizeSourceKey(url, folder, raw), ts, dirIndex };
 }
 
 async function listFolders() {
@@ -203,6 +227,27 @@ async function fetchImageBlob(url) {
   return await res.blob();
 }
 
+async function fetchImageWithMeta(url) {
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (!res.ok) throw new Error(`Fetch image failed: ${res.status}`);
+  const lm = res.headers.get('last-modified');
+  const lastModified = lm ? Date.parse(lm) : 0;
+  const blob = await res.blob();
+  return { blob, lastModified: Number.isNaN(lastModified) ? 0 : lastModified };
+}
+
+async function probeImageTimestamp(url) {
+  try {
+    const res = await fetch(url, { method: 'HEAD', credentials: 'same-origin' });
+    const lm = res.headers.get('last-modified');
+    if (lm) {
+      const t = Date.parse(lm);
+      if (!Number.isNaN(t) && t > 0) return t;
+    }
+  } catch (_) {}
+  return 0;
+}
+
 /* ======================== IFRAME OVERLAY ======================== */
 let overlayEl = null;
 let frameEl = null;
@@ -238,6 +283,7 @@ async function waitForHook(hookName, timeoutMs = 4500) {
 
 function openLumiere() {
   ensureFrame();
+  document.documentElement.classList.add('lumiere-open');
   requestAnimationFrame(() => overlayEl.classList.add('open'));
 }
 
@@ -256,6 +302,8 @@ async function openLumiereStudioDirect(stItems = null) {
 
 function closeLumiere() {
   overlayEl?.classList.remove('open');
+  document.documentElement.classList.remove('lumiere-open');
+  setTimeout(scheduleOverlaySync, 160);
 }
 
 function showSTToast(msg) {
@@ -307,12 +355,18 @@ async function quickOpenInStudio(img) {
 const pillByImg = new WeakMap();
 let overlaySyncRaf = 0;
 
+let overlayDebounceTimer = 0;
 function scheduleOverlaySync() {
-  if (overlaySyncRaf) return;
-  overlaySyncRaf = requestAnimationFrame(() => {
-    overlaySyncRaf = 0;
-    syncChatImageOverlays();
-  });
+  if (overlayEl?.classList.contains('open')) return;
+  if (overlayDebounceTimer) return;
+  overlayDebounceTimer = setTimeout(() => {
+    overlayDebounceTimer = 0;
+    if (overlayEl?.classList.contains('open') || overlaySyncRaf) return;
+    overlaySyncRaf = requestAnimationFrame(() => {
+      overlaySyncRaf = 0;
+      syncChatImageOverlays();
+    });
+  }, 120);
 }
 
 function syncChatImageOverlays() {
@@ -548,6 +602,8 @@ window.LumiereSTBridge = {
   listFolderImages,
   scanChatImages,
   fetchImageBlob,
+  fetchImageWithMeta,
+  probeImageTimestamp,
 };
 
 /* ======================== MOUNT UI & EVENTS ======================== */
@@ -653,12 +709,25 @@ function bindChatObserver() {
   if (!chatEl || chatObservedEl === chatEl) return;
   chatObservedEl = chatEl;
 
-  const obs = new MutationObserver(scheduleOverlaySync);
+  const obs = new MutationObserver((muts) => {
+    if (overlayEl?.classList.contains('open')) return;
+    const relevant = muts.some(m => {
+      if (m.target?.closest?.('.lumiere-mes-overlay')) return false;
+      if (m.type === 'childList') {
+        for (const n of m.addedNodes) {
+          if (n.nodeType === 1 && !n.classList?.contains('lumiere-mes-overlay') && !n.closest?.('.lumiere-mes-overlay')) return true;
+        }
+        return false;
+      }
+      return m.target?.tagName === 'IMG' || m.target?.classList?.contains('mes');
+    });
+    if (relevant) scheduleOverlaySync();
+  });
   obs.observe(chatEl, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['src', 'style', 'class'],
+    attributeFilter: ['src'],
   });
   chatEl.addEventListener('load', scheduleOverlaySync, true);
 

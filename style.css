@@ -187,3 +187,16 @@
   font-size: 12px;
   opacity: 0.9;
 }
+
+
+/* 性能隔离：打开 Lumière 时冻结酒馆底层滚动与合成负担，恢复原生本地丝滑手感 */
+html.lumiere-open body {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+}
+#lumiere-st-overlay {
+  contain: layout paint style;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}

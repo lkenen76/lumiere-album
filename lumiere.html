@@ -1947,6 +1947,54 @@
       padding-top: 4px;
       border-top: 1px solid var(--ink-line);
     }
+    
+    .st-date-group-head {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 2px 3px;
+      margin-top: 4px;
+      font-family: var(--ui-serif);
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      color: var(--ink);
+      border-bottom: 1px solid var(--ink-line);
+    }
+    .st-date-group-head:first-child { margin-top: 0; padding-top: 2px; }
+    .st-date-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--ui-mono);
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+    .st-group-pick {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--ink-subtle);
+      color: var(--ink);
+      font-family: var(--ui-sans);
+      font-size: 10.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .st-group-pick:active { transform: scale(0.94); }
+    .st-tile-time {
+      position: absolute;
+      left: 5px;
+      bottom: 5px;
+      padding: 1.5px 5px;
+      border-radius: 999px;
+      background: rgba(20, 20, 24, 0.56);
+      color: rgba(250, 248, 244, 0.92);
+      font-family: var(--ui-mono);
+      font-size: 9.5px;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+    }
+
     .st-foot-row {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
@@ -5651,8 +5699,14 @@
           const skey = it.sourceKey || it.url;
           if (existingKeys.has(skey)) { skipped++; continue; }
           try {
-            const blob = await stBridge.fetchImageBlob(it.url);
+            const fetched = typeof stBridge.fetchImageWithMeta === 'function'
+              ? await stBridge.fetchImageWithMeta(it.url)
+              : { blob: await stBridge.fetchImageBlob(it.url), lastModified: 0 };
+            const blob = fetched.blob;
             if (!blob || !blob.size) continue;
+            const realTs = Number(it.ts) > 0 ? Number(it.ts) : (Number(fetched.lastModified) > 0 ? Number(fetched.lastModified) : 0);
+            const photoDate = realTs > 0 ? dateFromTs(realTs) : baseDate;
+            const photoTime = realTs > 0 ? timeFromTs(realTs) : baseTime;
             const id = uid();
             const objUrl = URL.createObjectURL(blob);
             const img = await loadImage(objUrl);
@@ -5667,9 +5721,9 @@
             }
             const photo = {
               id,
-              createdAt: baseTs + i,
-              date: baseDate,
-              time: baseTime,
+              createdAt: realTs > 0 ? realTs : (baseTs + i),
+              date: photoDate,
+              time: photoTime,
               title: '',
               note: it.note || '',
               mood: 'sun',
@@ -5811,6 +5865,16 @@
         };
         window.LumiereSendSTItemsToStudio = sendSTItemsToStudio;
 
+        const formatSTDateGroup = (dKey) => {
+          if (dKey === 'unknown') return '未识别日期';
+          const td = todayStr();
+          const yd = dateFromTs(Date.now() - 86400000);
+          const { label, wd } = formatDayHeading(dKey);
+          if (dKey === td) return `今天 · ${label}`;
+          if (dKey === yd) return `昨天 · ${label}`;
+          return wd ? `${label} · ${wd}` : label;
+        };
+
         const renderSTGrid = () => {
           const grid = $('#sti-grid');
           const empty = $('#sti-empty');
@@ -5829,32 +5893,90 @@
           }
           empty.style.display = 'none';
 
-          const frag = document.createDocumentFragment();
+          // 按生成日期分组（方便一眼看出哪天导过、哪天没导）
+          const groups = new Map();
           stState.items.forEach(it => {
-            const isDup = imported.has(it.sourceKey);
-            const isSel = stState.selectedKeys.has(it.sourceKey);
-            const tile = document.createElement('div');
-            tile.className = 'st-tile' + (isDup && !allowDup ? ' imported' : '') + (isSel ? ' selected' : '');
-            tile.innerHTML = `
-              <img src="${esc(it.url)}" alt="" loading="lazy" decoding="async" />
-              <div class="st-tile-check"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></div>
-              ${isDup ? '<span class="st-tile-badge">已入库</span>' : ''}
+            const dKey = Number(it.ts) > 0 ? dateFromTs(Number(it.ts)) : 'unknown';
+            if (!groups.has(dKey)) groups.set(dKey, []);
+            groups.get(dKey).push(it);
+          });
+
+          const frag = document.createDocumentFragment();
+          groups.forEach((groupItems, dKey) => {
+            const newCount = groupItems.filter(x => !imported.has(x.sourceKey)).length;
+            const head = document.createElement('div');
+            head.className = 'st-date-group-head';
+            head.innerHTML = `
+              <span>${formatSTDateGroup(dKey)}</span>
+              <span class="st-date-meta">
+                <span>${allowDup ? groupItems.length + ' 张' : (newCount ? newCount + ' 新 / ' + groupItems.length : '已全部入库')}</span>
+                ${(allowDup || newCount > 0) ? '<button type="button" class="st-group-pick">选当天</button>' : ''}
+              </span>
             `;
-            tile.addEventListener('click', () => {
-              if (isDup && !allowDup) { toast('这张已在相册中；如需修图可直接点下方其他图或从工作台选它'); return; }
-              if (stState.selectedKeys.has(it.sourceKey)) {
-                stState.selectedKeys.delete(it.sourceKey);
-                tile.classList.remove('selected');
-              } else {
-                stState.selectedKeys.add(it.sourceKey);
-                tile.classList.add('selected');
-              }
-              updateConfirmBtn();
+            const pickBtn = head.querySelector('.st-group-pick');
+            if (pickBtn) {
+              pickBtn.addEventListener('click', () => {
+                const cands = allowDup ? groupItems : groupItems.filter(x => !imported.has(x.sourceKey));
+                const allOn = cands.length > 0 && cands.every(x => stState.selectedKeys.has(x.sourceKey));
+                cands.forEach(x => {
+                  if (allOn) stState.selectedKeys.delete(x.sourceKey);
+                  else stState.selectedKeys.add(x.sourceKey);
+                });
+                renderSTGrid();
+              });
+            }
+            frag.appendChild(head);
+
+            groupItems.forEach(it => {
+              const isDup = imported.has(it.sourceKey);
+              const isSel = stState.selectedKeys.has(it.sourceKey);
+              const timeStr = Number(it.ts) > 0 ? timeFromTs(Number(it.ts)) : '';
+              const tile = document.createElement('div');
+              tile.className = 'st-tile' + (isDup && !allowDup ? ' imported' : '') + (isSel ? ' selected' : '');
+              tile.innerHTML = `
+                <img src="${esc(it.url)}" alt="" loading="lazy" decoding="async" />
+                <div class="st-tile-check"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></div>
+                ${timeStr && !isDup ? `<span class="st-tile-time">${timeStr}</span>` : ''}
+                ${isDup ? '<span class="st-tile-badge">已入库</span>' : ''}
+              `;
+              tile.addEventListener('click', () => {
+                if (isDup && !allowDup) { toast('这张已在相册中；如需修图可从工作台直接选择'); return; }
+                if (stState.selectedKeys.has(it.sourceKey)) {
+                  stState.selectedKeys.delete(it.sourceKey);
+                  tile.classList.remove('selected');
+                } else {
+                  stState.selectedKeys.add(it.sourceKey);
+                  tile.classList.add('selected');
+                }
+                updateConfirmBtn();
+              });
+              frag.appendChild(tile);
             });
-            frag.appendChild(tile);
           });
           grid.appendChild(frag);
           updateConfirmBtn();
+        };
+
+        // 后台并发探测缺少时间戳的图片（读取 HTTP Last-Modified，最多前 60 张，不阻塞首屏）
+        let probeToken = 0;
+        const probeMissingTimestamps = async (items) => {
+          if (typeof stBridge.probeImageTimestamp !== 'function') return;
+          const myToken = ++probeToken;
+          const targets = items.filter(x => !(Number(x.ts) > 0) && x.url && !x.url.startsWith('data:')).slice(0, 60);
+          if (!targets.length) return;
+          let changed = false;
+          const batchSize = 8;
+          for (let i = 0; i < targets.length; i += batchSize) {
+            if (myToken !== probeToken) return;
+            const slice = targets.slice(i, i + batchSize);
+            await Promise.all(slice.map(async (it) => {
+              const t = await stBridge.probeImageTimestamp(it.url);
+              if (t > 0) { it.ts = t; changed = true; }
+            }));
+          }
+          if (myToken === probeToken && changed && $('#st-import-modal').classList.contains('open')) {
+            renderSTGrid();
+          }
         };
 
         const loadSTFolderImages = async (folder) => {
@@ -5877,6 +5999,7 @@
             stState.rawItems = [];
           }
           renderSTGrid();
+          probeMissingTimestamps(stState.rawItems);
         };
 
         const renderSTFolders = async () => {
@@ -5939,6 +6062,7 @@
           stState.rawItems = stBridge.scanChatImages() || [];
           $('#sti-chat-status').textContent = `当前对话共发现 ${stState.rawItems.length} 张图片`;
           renderSTGrid();
+          probeMissingTimestamps(stState.rawItems);
         };
 
         const openSTImportModal = (forceTab = null, purpose = 'album') => {
