@@ -1,4 +1,4 @@
-// 光影集 · Lumière — SillyTavern Native Extension (v1.20.0)
+// 光影集 · Lumière — SillyTavern Native Extension (v1.23.0)
 // 100% 相对路径接口，适配手机 Termux / PC / 云端全设备与多账号
 
 const MODULE_NAME = 'lumiere_album';
@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
   showChatQuickSave: true,
   showFloatingBtn: false,
   sortOrder: 'desc', // 'desc' 最新优先 | 'asc' 最旧优先
+  onlyShowNew: false,
   fabPos: null,
 };
 
@@ -107,6 +108,17 @@ function parseSTDate(val) {
 }
 
 // 仅在 HTTP Last-Modified 不可用时作为最后兜底：严格匹配带分隔符的 202x 日期，绝不误匹配 NAI 随机种子！
+// 柏宝绘文件名专属解析：末尾 -g 后紧跟的 8 位 36 进制字符串即为毫秒级生成时间戳
+// 例：bbi_19c3334af34822_0_0e98dbfc0ff404-gmwvs4ufya3hz.jpg -> mwvs4ufy -> 2026-11-25 15:05:51
+function parseBaiBaiBase36Timestamp(name) {
+  if (!name) return 0;
+  const s = decodeURIComponent(String(name)).split('?')[0];
+  const m = /(?:^|[-_])g([0-9a-z]{8})[0-9a-z]*(?:\.[a-z0-9]+)?$/i.exec(s);
+  if (!m) return 0;
+  const ms = parseInt(m[1].toLowerCase(), 36);
+  return isSaneTimestamp(ms) ? ms : 0;
+}
+
 function parseStrictFilenameDate(name) {
   if (!name) return 0;
   const s = decodeURIComponent(String(name));
@@ -192,10 +204,11 @@ function resolveImageUrl(folder, item, dirIndex = 0, chatTimeMap = null) {
     url = `/user/images/${encodeURIComponent(folder)}/${encodeURIComponent(raw)}`;
     sourceKey = normalizeSourceKey(url, folder, raw);
   }
-  // 优先取接口真实 mtime，其次取该图在当前聊天楼层的 send_date；都不存在则先置 0，交由 HEAD Last-Modified 精准获取
+  // 优先级：柏宝绘文件名 36 进制毫秒时间戳 > 接口真实 mtime > 聊天楼层 send_date > 0（交由 HEAD 兜底）
+  const bbTs = parseBaiBaiBase36Timestamp(cleanName);
   const apiTs = extractApiItemTimestamp(item);
   const chatTs = chatTimeMap?.get(sourceKey) || 0;
-  const ts = apiTs || chatTs || 0;
+  const ts = bbTs || apiTs || chatTs || 0;
   return { url, name: cleanName, sourceKey, ts, dirIndex };
 }
 
@@ -250,117 +263,124 @@ function scanChatImages() {
   const items = [];
   let seq = 0;
 
-  const pushItem = (rawUrl, charName, ts = 0) => {
+  const pushItem = (rawUrl, charName, ts = 0, floorId = -1) => {
     if (!rawUrl || typeof rawUrl !== 'string') return;
     let url = rawUrl.trim();
     if (!url || url.startsWith('data:image/svg')) return;
     if (url.startsWith('user/images/')) url = '/' + url;
     if (/\/(avatars|img\/|css\/|assets\/icons)/i.test(url) && !url.includes('/user/images/')) return;
+    const cleanName = url.split('/').pop()?.split('?')[0] || 'chat_image';
+    const bbTs = parseBaiBaiBase36Timestamp(cleanName);
+    const finalTs = isSaneTimestamp(ts) ? ts : (bbTs || 0);
+    const validFloor = (typeof floorId === 'number' && !Number.isNaN(floorId) && floorId >= 0) ? floorId : -1;
     const skey = normalizeSourceKey(url);
     if (seen.has(skey)) {
-      if (ts > 0) {
-        const exist = items.find(x => x.sourceKey === skey);
-        if (exist && !exist.ts) exist.ts = ts;
+      const exist = items.find(x => x.sourceKey === skey);
+      if (exist) {
+        if (!exist.ts && finalTs > 0) exist.ts = finalTs;
+        if (exist.floorId < 0 && validFloor >= 0) exist.floorId = validFloor;
       }
       return;
     }
     seen.add(skey);
     items.push({
       url,
-      name: url.split('/').pop()?.split('?')[0] || 'chat_image',
+      name: cleanName,
       folder: '',
       charName: charName || defaultChar || '',
       sourceKey: skey,
-      ts: isSaneTimestamp(ts) ? ts : 0,
+      ts: finalTs,
+      floorId: validFloor,
       dirIndex: seq++,
     });
   };
 
-  // 层 1：直接扫描 SillyTavern context.chat 全量消息数据（含未渲染楼层、mes.extra.media / image、markdown、HTML、柏宝绘字段）
+  // 层 1：直接扫描 SillyTavern context.chat 全量消息数据（带精确楼层号 floorId 与 send_date）
   const ctx = getSTContext();
   const chatArr = Array.isArray(ctx?.chat) ? ctx.chat : [];
   const imgTagRe = /<img[^>]+src=[\x22\x27]([^\x22\x27]+)[\x22\x27]/gi;
   const mdImgRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+[\x22\x27][^\x22\x27]*[\x22\x27])?\)/gi;
   const userImgRe = /(?:\/?user\/images\/[^\s\x22\x27<>)\]]+\.(?:png|jpe?g|webp|gif|avif))/gi;
 
-  const scanExtraAny = (obj, charName, ts, depth = 0) => {
+  const scanExtraAny = (obj, charName, ts, floorId, depth = 0) => {
     if (!obj || depth > 5) return;
     if (typeof obj === 'string') {
       const uMatches = obj.match(userImgRe);
-      if (uMatches) uMatches.forEach(u => pushItem(u, charName, ts));
+      if (uMatches) uMatches.forEach(u => pushItem(u, charName, ts, floorId));
       else if (/^(https?:\/\/|data:image\/(?!svg)|blob:|\/user\/images\/|user\/images\/)/i.test(obj)) {
         if (obj.startsWith('data:image/') || obj.startsWith('blob:') || /\.(png|jpe?g|webp|gif|avif)(\?|$)/i.test(obj)) {
-          pushItem(obj, charName, ts);
+          pushItem(obj, charName, ts, floorId);
         }
       }
       return;
     }
-    if (Array.isArray(obj)) { obj.forEach(v => scanExtraAny(v, charName, ts, depth + 1)); return; }
+    if (Array.isArray(obj)) { obj.forEach(v => scanExtraAny(v, charName, ts, floorId, depth + 1)); return; }
     if (typeof obj === 'object') {
       if (typeof obj.url === 'string' && (!obj.type || String(obj.type).includes('image'))) {
-        pushItem(obj.url, charName, ts);
+        pushItem(obj.url, charName, ts, floorId);
       }
       for (const [k, v] of Object.entries(obj)) {
         if (k === 'avatar' || k === 'thumbnail_avatar') continue;
-        scanExtraAny(v, charName, ts, depth + 1);
+        scanExtraAny(v, charName, ts, floorId, depth + 1);
       }
     }
   };
 
-  chatArr.forEach((msg) => {
+  chatArr.forEach((msg, msgIdx) => {
     if (!msg) return;
     const cName = msg.is_user ? defaultChar : (msg.name || defaultChar);
     const ts = parseSTDate(msg.send_date || msg.gen_finished || msg.gen_started);
     if (msg.extra) {
-      if (typeof msg.extra.image === 'string') pushItem(msg.extra.image, cName, ts);
-      scanExtraAny(msg.extra, cName, ts, 0);
+      if (typeof msg.extra.image === 'string') pushItem(msg.extra.image, cName, ts, msgIdx);
+      scanExtraAny(msg.extra, cName, ts, msgIdx, 0);
     }
     if (typeof msg.mes === 'string' && msg.mes) {
       let m;
       imgTagRe.lastIndex = 0;
-      while ((m = imgTagRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts);
+      while ((m = imgTagRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts, msgIdx);
       mdImgRe.lastIndex = 0;
-      while ((m = mdImgRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts);
+      while ((m = mdImgRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts, msgIdx);
       const uMatches = msg.mes.match(userImgRe);
-      if (uMatches) uMatches.forEach(u => pushItem(u, cName, ts));
+      if (uMatches) uMatches.forEach(u => pushItem(u, cName, ts, msgIdx));
     }
   });
 
   // 层 2：扫描当前聊天 DOM（含 Shadow DOM、同源 iframe、CSS background-image、柏宝绘渲染卡片）
   const chatEl = document.getElementById('chat');
   if (chatEl) {
-    const collectDomRoot = (root, mesEl, mesChar, mesTs) => {
+    const collectDomRoot = (root, mesEl, mesChar, mesTs, floorId) => {
       if (!root) return;
       root.querySelectorAll('img').forEach((img) => {
         if (!isCandidateChatImg(img)) return;
         const src = img.currentSrc || img.getAttribute('src') || '';
         const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
         if (nw > 0 && nh > 0 && Math.max(nw, nh) < 64) return;
-        pushItem(src, mesChar, mesTs);
+        pushItem(src, mesChar, mesTs, floorId);
       });
       root.querySelectorAll('[style*="background"]').forEach((el) => {
         if (el.closest('.avatar, .mes_buttons, .extraMesButtons, .mesAvatarWrapper')) return;
         const bg = el.style.backgroundImage || '';
         const bm = /url\([\x22\x27]?([^\x22\x27)]+)[\x22\x27]?\)/i.exec(bg);
-        if (bm && bm[1]) pushItem(bm[1], mesChar, mesTs);
+        if (bm && bm[1]) pushItem(bm[1], mesChar, mesTs, floorId);
       });
       root.querySelectorAll('*').forEach((el) => {
-        if (el.shadowRoot) collectDomRoot(el.shadowRoot, mesEl, mesChar, mesTs);
+        if (el.shadowRoot) collectDomRoot(el.shadowRoot, mesEl, mesChar, mesTs, floorId);
       });
       root.querySelectorAll('iframe').forEach((ifr) => {
         try {
-          if (ifr.contentDocument) collectDomRoot(ifr.contentDocument, mesEl, mesChar, mesTs);
+          if (ifr.contentDocument) collectDomRoot(ifr.contentDocument, mesEl, mesChar, mesTs, floorId);
         } catch (_) {}
       });
     };
 
     chatEl.querySelectorAll('.mes').forEach((mesEl) => {
       const mesId = Number(mesEl.getAttribute('mesid'));
-      const chatMsg = (!Number.isNaN(mesId) && chatArr[mesId]) ? chatArr[mesId] : null;
+      const floorId = Number.isNaN(mesId) ? -1 : mesId;
+      const chatMsg = (floorId >= 0 && chatArr[floorId]) ? chatArr[floorId] : null;
       const mesChar = mesEl.getAttribute('ch_name') || chatMsg?.name || defaultChar;
       const domTimeText = mesEl.querySelector('.timestamp')?.textContent || mesEl.getAttribute('send_date') || '';
       const mesTs = parseSTDate(chatMsg?.send_date || domTimeText);
-      collectDomRoot(mesEl, mesEl, mesChar, mesTs);
+      collectDomRoot(mesEl, mesEl, mesChar, mesTs, floorId);
     });
   }
 

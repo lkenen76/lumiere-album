@@ -2463,7 +2463,10 @@
           <button type="button" class="st-tab active" data-sttab="gallery">角色图库</button>
           <button type="button" class="st-tab" data-sttab="chat">当前聊天</button>
         </div>
-        <button type="button" class="mini-btn" id="sti-sort-toggle" style="height:26px;padding:0 10px;font-size:11.5px;margin-bottom:4px;">最新优先</button>
+        <div style="display:inline-flex;align-items:center;gap:5px;margin-bottom:4px;">
+          <button type="button" class="mini-btn" id="sti-only-new" style="height:26px;padding:0 9px;font-size:11.5px;">仅看未入库</button>
+          <button type="button" class="mini-btn" id="sti-sort-toggle" style="height:26px;padding:0 9px;font-size:11.5px;">最新优先</button>
+        </div>
       </div>
       <div id="sti-gallery-ctrl" style="display:flex;flex-direction:column;gap:8px;">
         <div class="st-prefix-row">
@@ -5857,16 +5860,21 @@
         return cat.id;
       }
 
-      function sortSTItems(list, order = 'desc') {
+      function sortSTItems(list, order = 'desc', mode = 'gallery') {
         const arr = (list || []).map((item, idx) => ({ item, idx }));
         const hasTs = arr.some(x => Number(x.item?.ts) > 0);
         arr.sort((a, b) => {
+          // 当前聊天严格按楼层号 (floorId) 倒序/正序，绝不因同一分钟连出或缺少时间而乱序
+          if (mode === 'chat') {
+            const fa = typeof a.item?.floorId === 'number' ? a.item.floorId : -1;
+            const fb = typeof b.item?.floorId === 'number' ? b.item.floorId : -1;
+            if (fa >= 0 && fb >= 0 && fa !== fb) return order === 'asc' ? fa - fb : fb - fa;
+          }
           if (hasTs) {
             const ta = Number(a.item?.ts) || 0;
             const tb = Number(b.item?.ts) || 0;
             if (ta !== tb) return order === 'asc' ? ta - tb : tb - ta;
           }
-          // 无时间戳时：dirIndex 是服务器原始顺序，desc 直接倒序（最新在前）
           const ia = typeof a.item?.dirIndex === 'number' ? a.item.dirIndex : a.idx;
           const ib = typeof b.item?.dirIndex === 'number' ? b.item.dirIndex : b.idx;
           return order === 'asc' ? ia - ib : ib - ia;
@@ -5954,6 +5962,7 @@
           tab: 'gallery',
           purpose: 'album', // 'album' | 'studio-replace' | 'studio-append'
           sortOrder: 'desc', // 'desc' (最新优先) | 'asc' (最旧优先)
+          onlyNew: false,
           showAllFolders: false,
           folders: [],
           activeFolder: '',
@@ -5966,12 +5975,21 @@
         const stCfg = stBridge.getSettings?.() || {};
         stState.autoCat = stCfg.autoCategorize !== false;
         stState.sortOrder = stCfg.sortOrder === 'asc' ? 'asc' : 'desc';
+        stState.onlyNew = !!stCfg.onlyShowNew;
         $('#sti-prefix').value = stCfg.folderPrefix ?? '柏宝绘_';
 
         const updateSortBtn = () => {
           $('#sti-sort-toggle').textContent = stState.sortOrder === 'desc' ? '最新优先' : '最旧优先';
         };
+        const updateOnlyNewBtn = () => {
+          const b = $('#sti-only-new');
+          if (!b) return;
+          b.style.display = stState.purpose === 'album' ? '' : 'none';
+          b.style.background = stState.onlyNew ? 'var(--pill-inv-bg)' : 'var(--ink-subtle)';
+          b.style.color = stState.onlyNew ? 'var(--pill-inv-fg)' : 'var(--ink)';
+        };
         updateSortBtn();
+        updateOnlyNewBtn();
 
         const updateAutoCatBtn = () => {
           const b = $('#sti-auto-cat');
@@ -6002,6 +6020,7 @@
           }
           $('#sti-select-new').textContent = stState.purpose === 'album' ? '全选未入库' : '全选当前';
           updateAutoCatBtn();
+          updateOnlyNewBtn();
         };
 
         const updateConfirmBtn = () => {
@@ -6073,14 +6092,21 @@
           const empty = $('#sti-empty');
           const imported = getImportedSourceKeys();
           const allowDup = stState.purpose !== 'album';
-          stState.items = sortSTItems(stState.rawItems, stState.sortOrder);
+          const sortedAll = sortSTItems(stState.rawItems, stState.sortOrder, stState.tab);
+          stState.items = (!allowDup && stState.onlyNew)
+            ? sortedAll.filter(it => !imported.has(it.sourceKey))
+            : sortedAll;
           grid.innerHTML = '';
 
           if (!stState.items.length) {
             empty.style.display = 'block';
-            empty.textContent = stState.tab === 'gallery'
-              ? '当前目录暂无图片，可切换上方角色目录或改用「当前聊天」扫描'
-              : '当前聊天楼层中暂未发现图片';
+            if (!allowDup && stState.onlyNew && sortedAll.length > 0) {
+              empty.textContent = '当前列表已全部入库，关闭右上角「仅看未入库」可查看全部';
+            } else {
+              empty.textContent = stState.tab === 'gallery'
+                ? '当前目录暂无图片，可切换上方角色目录或改用「当前聊天」扫描'
+                : '当前聊天楼层中暂未发现图片';
+            }
             updateConfirmBtn();
             return;
           }
@@ -6307,6 +6333,13 @@
           stState.sortOrder = stState.sortOrder === 'desc' ? 'asc' : 'desc';
           updateSortBtn();
           stBridge.saveSettings?.({ sortOrder: stState.sortOrder });
+          renderSTGrid();
+        });
+
+        $('#sti-only-new').addEventListener('click', () => {
+          stState.onlyNew = !stState.onlyNew;
+          updateOnlyNewBtn();
+          stBridge.saveSettings?.({ onlyShowNew: stState.onlyNew });
           renderSTGrid();
         });
 
