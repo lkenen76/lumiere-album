@@ -1,4 +1,4 @@
-// 光影集 · Lumière — SillyTavern Native Extension (v1.25.1)
+// 光影集 · Lumière — SillyTavern Native Extension (v1.26.0)
 // 100% 相对路径接口，适配手机 Termux / PC / 云端全设备与多账号
 
 const MODULE_NAME = 'lumiere_album';
@@ -709,18 +709,8 @@ function mountMagicWandEntries() {
   const extMenu = document.getElementById('extensionsMenu');
   if (!extMenu) return;
 
-  if (!document.getElementById('lumiere_ext_studio_item')) {
-    const studioItem = document.createElement('div');
-    studioItem.id = 'lumiere_ext_studio_item';
-    studioItem.className = 'list-group-item flex-container flexGap5 interactable';
-    studioItem.tabIndex = 0;
-    studioItem.innerHTML = `<i class="fa-solid fa-wand-magic-sparkles"></i><span>Lumière 工作台</span>`;
-    studioItem.addEventListener('click', () => {
-      extMenu.style.display = 'none';
-      openLumiereStudioDirect();
-    });
-    extMenu.prepend(studioItem);
-  }
+  document.getElementById('lumiere_ext_studio_item')?.remove();
+
   if (!document.getElementById('lumiere_ext_menu_item')) {
     const item = document.createElement('div');
     item.id = 'lumiere_ext_menu_item';
