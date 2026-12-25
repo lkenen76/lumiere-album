@@ -1,4 +1,4 @@
-// 光影集 · Lumière — SillyTavern Native Extension (v1.23.0)
+// 光影集 · Lumière — SillyTavern Native Extension (v1.24.0)
 // 100% 相对路径接口，适配手机 Termux / PC / 云端全设备与多账号
 
 const MODULE_NAME = 'lumiere_album';
@@ -7,12 +7,14 @@ const LUMIERE_HTML_URL = new URL('./lumiere.html', import.meta.url).href;
 const DEFAULT_SETTINGS = {
   folderPrefix: '柏宝绘_',
   autoCategorize: true,
-  showChatQuickSave: true,
+  showFloorMenuBtn: true,
   showFloatingBtn: false,
   sortOrder: 'desc', // 'desc' 最新优先 | 'asc' 最旧优先
   onlyShowNew: false,
   fabPos: null,
 };
+
+let chatVersion = 1;
 
 function getSTContext() {
   return window.SillyTavern?.getContext?.() || null;
@@ -52,7 +54,7 @@ function saveSettings(patch = {}) {
   try {
     localStorage.setItem('lumiere_st_settings', JSON.stringify(next));
   } catch (_) {}
-  syncQuickSaveVisibility();
+  syncFloorMenuButtons();
   syncFloatingBtn();
   return next;
 }
@@ -107,9 +109,7 @@ function parseSTDate(val) {
   return isSaneTimestamp(parsed) ? parsed : 0;
 }
 
-// 仅在 HTTP Last-Modified 不可用时作为最后兜底：严格匹配带分隔符的 202x 日期，绝不误匹配 NAI 随机种子！
 // 柏宝绘文件名专属解析：末尾 -g 后紧跟的 8 位 36 进制字符串即为毫秒级生成时间戳
-// 例：bbi_19c3334af34822_0_0e98dbfc0ff404-gmwvs4ufya3hz.jpg -> mwvs4ufy -> 2026-11-25 15:05:51
 function parseBaiBaiBase36Timestamp(name) {
   if (!name) return 0;
   const s = decodeURIComponent(String(name)).split('?')[0];
@@ -204,7 +204,6 @@ function resolveImageUrl(folder, item, dirIndex = 0, chatTimeMap = null) {
     url = `/user/images/${encodeURIComponent(folder)}/${encodeURIComponent(raw)}`;
     sourceKey = normalizeSourceKey(url, folder, raw);
   }
-  // 优先级：柏宝绘文件名 36 进制毫秒时间戳 > 接口真实 mtime > 聊天楼层 send_date > 0（交由 HEAD 兜底）
   const bbTs = parseBaiBaiBase36Timestamp(cleanName);
   const apiTs = extractApiItemTimestamp(item);
   const chatTs = chatTimeMap?.get(sourceKey) || 0;
@@ -250,18 +249,21 @@ async function listFolderImages(folder) {
 
 function isCandidateChatImg(img) {
   if (!img || img.tagName !== 'IMG') return false;
-  if (img.closest('.avatar, .mes_buttons, .extraMesButtons, .mes_block_avatar, .mesAvatarWrapper, .lumiere-mes-overlay')) return false;
+  if (img.closest('.avatar, .mes_buttons, .extraMesButtons, .mes_block_avatar, .mesAvatarWrapper')) return false;
   if (img.classList.contains('emoji') || img.classList.contains('custom-emoji')) return false;
   const src = img.currentSrc || img.getAttribute('src') || '';
   if (!src || src.startsWith('data:image/svg')) return false;
   return true;
 }
 
-function scanChatImages() {
-  const defaultChar = getCurrentCharName();
+function createImageCollector(defaultChar) {
   const seen = new Set();
   const items = [];
   let seq = 0;
+
+  const imgTagRe = /<img[^>]+src=[\x22\x27]([^\x22\x27]+)[\x22\x27]/gi;
+  const mdImgRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+[\x22\x27][^\x22\x27]*[\x22\x27])?\)/gi;
+  const userImgRe = /(?:\/?user\/images\/[^\s\x22\x27<>)\]]+\.(?:png|jpe?g|webp|gif|avif))/gi;
 
   const pushItem = (rawUrl, charName, ts = 0, floorId = -1) => {
     if (!rawUrl || typeof rawUrl !== 'string') return;
@@ -295,13 +297,6 @@ function scanChatImages() {
     });
   };
 
-  // 层 1：直接扫描 SillyTavern context.chat 全量消息数据（带精确楼层号 floorId 与 send_date）
-  const ctx = getSTContext();
-  const chatArr = Array.isArray(ctx?.chat) ? ctx.chat : [];
-  const imgTagRe = /<img[^>]+src=[\x22\x27]([^\x22\x27]+)[\x22\x27]/gi;
-  const mdImgRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+[\x22\x27][^\x22\x27]*[\x22\x27])?\)/gi;
-  const userImgRe = /(?:\/?user\/images\/[^\s\x22\x27<>)\]]+\.(?:png|jpe?g|webp|gif|avif))/gi;
-
   const scanExtraAny = (obj, charName, ts, floorId, depth = 0) => {
     if (!obj || depth > 5) return;
     if (typeof obj === 'string') {
@@ -326,53 +321,63 @@ function scanChatImages() {
     }
   };
 
-  chatArr.forEach((msg, msgIdx) => {
+  const collectMessageObj = (msg, floorId) => {
     if (!msg) return;
     const cName = msg.is_user ? defaultChar : (msg.name || defaultChar);
     const ts = parseSTDate(msg.send_date || msg.gen_finished || msg.gen_started);
     if (msg.extra) {
-      if (typeof msg.extra.image === 'string') pushItem(msg.extra.image, cName, ts, msgIdx);
-      scanExtraAny(msg.extra, cName, ts, msgIdx, 0);
+      if (typeof msg.extra.image === 'string') pushItem(msg.extra.image, cName, ts, floorId);
+      scanExtraAny(msg.extra, cName, ts, floorId, 0);
     }
     if (typeof msg.mes === 'string' && msg.mes) {
       let m;
       imgTagRe.lastIndex = 0;
-      while ((m = imgTagRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts, msgIdx);
+      while ((m = imgTagRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts, floorId);
       mdImgRe.lastIndex = 0;
-      while ((m = mdImgRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts, msgIdx);
+      while ((m = mdImgRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts, floorId);
       const uMatches = msg.mes.match(userImgRe);
-      if (uMatches) uMatches.forEach(u => pushItem(u, cName, ts, msgIdx));
+      if (uMatches) uMatches.forEach(u => pushItem(u, cName, ts, floorId));
     }
-  });
+  };
 
-  // 层 2：扫描当前聊天 DOM（含 Shadow DOM、同源 iframe、CSS background-image、柏宝绘渲染卡片）
+  const collectDomRoot = (root, mesChar, mesTs, floorId) => {
+    if (!root) return;
+    root.querySelectorAll('img').forEach((img) => {
+      if (!isCandidateChatImg(img)) return;
+      const src = img.currentSrc || img.getAttribute('src') || '';
+      const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
+      if (nw > 0 && nh > 0 && Math.max(nw, nh) < 64) return;
+      pushItem(src, mesChar, mesTs, floorId);
+    });
+    root.querySelectorAll('[style*="background"]').forEach((el) => {
+      if (el.closest('.avatar, .mes_buttons, .extraMesButtons, .mesAvatarWrapper')) return;
+      const bg = el.style.backgroundImage || '';
+      const bm = /url\([\x22\x27]?([^\x22\x27)]+)[\x22\x27]?\)/i.exec(bg);
+      if (bm && bm[1]) pushItem(bm[1], mesChar, mesTs, floorId);
+    });
+    root.querySelectorAll('*').forEach((el) => {
+      if (el.shadowRoot) collectDomRoot(el.shadowRoot, mesChar, mesTs, floorId);
+    });
+    root.querySelectorAll('iframe').forEach((ifr) => {
+      try {
+        if (ifr.contentDocument) collectDomRoot(ifr.contentDocument, mesChar, mesTs, floorId);
+      } catch (_) {}
+    });
+  };
+
+  return { items, collectMessageObj, collectDomRoot };
+}
+
+function scanChatImages() {
+  const defaultChar = getCurrentCharName();
+  const col = createImageCollector(defaultChar);
+  const ctx = getSTContext();
+  const chatArr = Array.isArray(ctx?.chat) ? ctx.chat : [];
+
+  chatArr.forEach((msg, msgIdx) => col.collectMessageObj(msg, msgIdx));
+
   const chatEl = document.getElementById('chat');
   if (chatEl) {
-    const collectDomRoot = (root, mesEl, mesChar, mesTs, floorId) => {
-      if (!root) return;
-      root.querySelectorAll('img').forEach((img) => {
-        if (!isCandidateChatImg(img)) return;
-        const src = img.currentSrc || img.getAttribute('src') || '';
-        const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
-        if (nw > 0 && nh > 0 && Math.max(nw, nh) < 64) return;
-        pushItem(src, mesChar, mesTs, floorId);
-      });
-      root.querySelectorAll('[style*="background"]').forEach((el) => {
-        if (el.closest('.avatar, .mes_buttons, .extraMesButtons, .mesAvatarWrapper')) return;
-        const bg = el.style.backgroundImage || '';
-        const bm = /url\([\x22\x27]?([^\x22\x27)]+)[\x22\x27]?\)/i.exec(bg);
-        if (bm && bm[1]) pushItem(bm[1], mesChar, mesTs, floorId);
-      });
-      root.querySelectorAll('*').forEach((el) => {
-        if (el.shadowRoot) collectDomRoot(el.shadowRoot, mesEl, mesChar, mesTs, floorId);
-      });
-      root.querySelectorAll('iframe').forEach((ifr) => {
-        try {
-          if (ifr.contentDocument) collectDomRoot(ifr.contentDocument, mesEl, mesChar, mesTs, floorId);
-        } catch (_) {}
-      });
-    };
-
     chatEl.querySelectorAll('.mes').forEach((mesEl) => {
       const mesId = Number(mesEl.getAttribute('mesid'));
       const floorId = Number.isNaN(mesId) ? -1 : mesId;
@@ -380,11 +385,27 @@ function scanChatImages() {
       const mesChar = mesEl.getAttribute('ch_name') || chatMsg?.name || defaultChar;
       const domTimeText = mesEl.querySelector('.timestamp')?.textContent || mesEl.getAttribute('send_date') || '';
       const mesTs = parseSTDate(chatMsg?.send_date || domTimeText);
-      collectDomRoot(mesEl, mesEl, mesChar, mesTs, floorId);
+      col.collectDomRoot(mesEl, mesChar, mesTs, floorId);
     });
   }
+  return col.items;
+}
 
-  return items;
+function scanFloorImages(mesEl) {
+  if (!mesEl) return { items: [], floorId: -1 };
+  const defaultChar = getCurrentCharName();
+  const col = createImageCollector(defaultChar);
+  const ctx = getSTContext();
+  const chatArr = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  const mesId = Number(mesEl.getAttribute('mesid'));
+  const floorId = Number.isNaN(mesId) ? -1 : mesId;
+  const chatMsg = (floorId >= 0 && chatArr[floorId]) ? chatArr[floorId] : null;
+  if (chatMsg) col.collectMessageObj(chatMsg, floorId);
+  const mesChar = mesEl.getAttribute('ch_name') || chatMsg?.name || defaultChar;
+  const domTimeText = mesEl.querySelector('.timestamp')?.textContent || mesEl.getAttribute('send_date') || '';
+  const mesTs = parseSTDate(chatMsg?.send_date || domTimeText);
+  col.collectDomRoot(mesEl, mesChar, mesTs, floorId);
+  return { items: col.items, floorId };
 }
 
 async function fetchImageBlob(url) {
@@ -459,6 +480,21 @@ async function openLumiereImport(tab = null) {
   if (win) win.LumiereOpenImportFromST(tab, 'album');
 }
 
+async function openLumiereFloorImport(mesEl) {
+  const { items, floorId } = scanFloorImages(mesEl);
+  if (!items.length) {
+    showSTToast('本楼层暂未检测到图片');
+    return;
+  }
+  openLumiere();
+  const win = await waitForHook('LumiereOpenFloorImport');
+  if (win) {
+    win.LumiereOpenFloorImport(items, floorId >= 0 ? `第 ${floorId + 1} 楼图片` : '本楼图片');
+  } else {
+    showSTToast('相册尚未就绪，请稍后再试');
+  }
+}
+
 async function openLumiereStudioDirect(stItems = null) {
   openLumiere();
   const win = await waitForHook('LumiereOpenStudioDirect');
@@ -469,7 +505,6 @@ async function openLumiereStudioDirect(stItems = null) {
 function closeLumiere() {
   overlayEl?.classList.remove('open');
   document.documentElement.classList.remove('lumiere-open');
-  setTimeout(scheduleOverlaySync, 160);
 }
 
 function showSTToast(msg) {
@@ -480,148 +515,35 @@ function showSTToast(msg) {
   }
 }
 
-function buildItemFromChatImg(img) {
-  const src = img.currentSrc || img.getAttribute('src') || '';
-  if (!src) return null;
-  const mesEl = img.closest('.mes');
-  const charName = mesEl?.getAttribute('ch_name') || getCurrentCharName() || '';
-  return {
-    url: src,
-    name: src.split('/').pop()?.split('?')[0] || 'chat_image',
-    folder: '',
-    charName,
-    sourceKey: normalizeSourceKey(src),
-  };
+/* ======================== 楼层操作菜单 (.extraMesButtons) 原生图标入口 ======================== */
+// 挂载在每条消息的 .extraMesButtons 图标网格内（零坐标计算、零卡顿、绝不被柏宝绘遮挡）
+function mountFloorButtonOnMes(mesEl) {
+  if (!mesEl || !getSettings().showFloorMenuBtn) return;
+  const host = mesEl.querySelector('.extraMesButtons');
+  if (!host || host.querySelector('.lumiere-floor-btn')) return;
+
+  const btn = document.createElement('div');
+  btn.className = 'mes_button fa-solid fa-images interactable lumiere-floor-btn';
+  btn.title = '光影集 · Lumière（收录本楼图片）';
+  btn.setAttribute('aria-label', '收录本楼图片到光影集');
+  btn.tabIndex = 0;
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openLumiereFloorImport(mesEl);
+  });
+  host.appendChild(btn);
 }
 
-async function quickSaveChatImage(img) {
-  const item = buildItemFromChatImg(img);
-  if (!item) return;
-  showSTToast('正在存入光影集...');
-  const win = await waitForHook('LumiereImportFromST');
-  if (!win) {
-    showSTToast('相册尚未就绪，请稍后再试');
-    return;
-  }
-  const res = await win.LumiereImportFromST([item]);
-  if (res?.added > 0) showSTToast('已存入光影集 · Lumière');
-  else if (res?.skipped > 0) showSTToast('该图片已在相册中');
-  else showSTToast('未能读取该图片');
-}
-
-async function quickOpenInStudio(img) {
-  const item = buildItemFromChatImg(img);
-  if (!item) return;
-  await openLumiereStudioDirect([item]);
-}
-
-/* ======================== .mes 级右上角快捷按钮覆盖层 ======================== */
-// 直接挂载在 .mes 上并按 getBoundingClientRect() 定位：
-// 彻底无视 img 外层的 overflow:hidden / <a> / <p> / flex 多图并排 / 柏宝绘卡片布局
-const pillByImg = new WeakMap();
-let overlaySyncRaf = 0;
-
-let overlayDebounceTimer = 0;
-function scheduleOverlaySync() {
-  if (overlayEl?.classList.contains('open')) return;
-  if (overlayDebounceTimer) return;
-  overlayDebounceTimer = setTimeout(() => {
-    overlayDebounceTimer = 0;
-    if (overlayEl?.classList.contains('open') || overlaySyncRaf) return;
-    overlaySyncRaf = requestAnimationFrame(() => {
-      overlaySyncRaf = 0;
-      syncChatImageOverlays();
-    });
-  }, 120);
-}
-
-function syncChatImageOverlays() {
-  const show = !!getSettings().showChatQuickSave;
+function syncFloorMenuButtons() {
+  const show = !!getSettings().showFloorMenuBtn;
   const chatEl = document.getElementById('chat');
   if (!chatEl) return;
-
   if (!show) {
-    chatEl.querySelectorAll('.lumiere-mes-overlay').forEach(el => el.remove());
+    chatEl.querySelectorAll('.lumiere-floor-btn').forEach(el => el.remove());
     return;
   }
-
-  chatEl.querySelectorAll('.mes').forEach((mesEl) => {
-    const imgs = Array.from(mesEl.querySelectorAll('img')).filter(isCandidateChatImg);
-    let overlay = mesEl.querySelector(':scope > .lumiere-mes-overlay');
-
-    if (!imgs.length) {
-      if (overlay) overlay.remove();
-      return;
-    }
-
-    if (getComputedStyle(mesEl).position === 'static') {
-      mesEl.style.position = 'relative';
-    }
-    if (!overlay) {
-      overlay = document.createElement('div');
-      overlay.className = 'lumiere-mes-overlay';
-      mesEl.appendChild(overlay);
-    }
-
-    const mRect = mesEl.getBoundingClientRect();
-    const borderTop = mesEl.clientTop || 0;
-    const borderLeft = mesEl.clientLeft || 0;
-    const activePills = new Set();
-
-    imgs.forEach((img) => {
-      const iRect = img.getBoundingClientRect();
-      if (iRect.width < 72 || iRect.height < 52 || mRect.width === 0) return;
-
-      let pill = pillByImg.get(img);
-      if (!pill || !pill.isConnected || pill.parentElement !== overlay) {
-        pill = document.createElement('div');
-        pill.className = 'lumiere-img-pill';
-        pill.innerHTML = `
-          <button type="button" class="lum-qs-save" title="存入光影集" aria-label="存入光影集">
-            <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span>存相册</span>
-          </button>
-          <span class="lumiere-pill-sep"></span>
-          <button type="button" class="lum-qs-studio" title="直接送入工作台" aria-label="直接送入工作台">
-            <svg viewBox="0 0 24 24"><path d="M4 20L15 9M13 7l4 4M18 3v3M16.5 4.5h3"/></svg>
-            <span>工作台</span>
-          </button>
-        `;
-        const stopOnly = (e) => e.stopPropagation();
-        pill.addEventListener('pointerdown', stopOnly);
-        pill.addEventListener('mousedown', stopOnly);
-        pill.addEventListener('touchstart', stopOnly, { passive: true });
-        pill.querySelector('.lum-qs-save').addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          quickSaveChatImage(img);
-        });
-        pill.querySelector('.lum-qs-studio').addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          quickOpenInStudio(img);
-        });
-        overlay.appendChild(pill);
-        pillByImg.set(img, pill);
-      }
-
-      const top = iRect.top - mRect.top - borderTop + mesEl.scrollTop + 6;
-      const left = iRect.right - mRect.left - borderLeft + mesEl.scrollLeft - 6;
-      pill.style.top = `${Math.max(2, Math.round(top))}px`;
-      pill.style.left = `${Math.max(44, Math.round(left))}px`;
-      pill.classList.toggle('compact', iRect.width < 190);
-      activePills.add(pill);
-    });
-
-    // 清理已移除或不可见图片对应的旧胶囊
-    Array.from(overlay.children).forEach((child) => {
-      if (!activePills.has(child)) child.remove();
-    });
-  });
-}
-
-function syncQuickSaveVisibility() {
-  scheduleOverlaySync();
+  chatEl.querySelectorAll('.mes').forEach(mountFloorButtonOnMes);
 }
 
 /* ======================== 可选可拖动悬浮快捷球 ======================== */
@@ -764,6 +686,7 @@ window.LumiereSTBridge = {
   getSettings,
   saveSettings,
   getCurrentCharName,
+  getChatVersion: () => chatVersion,
   listFolders,
   listFolderImages,
   scanChatImages,
@@ -833,9 +756,9 @@ function mountSettingsDrawer() {
           <label for="lumiere_st_prefix">图库前缀</label>
           <input type="text" id="lumiere_st_prefix" class="text_pole" value="${s.folderPrefix}" placeholder="默认 柏宝绘_" />
         </div>
-        <label class="checkbox_label" for="lumiere_st_quicksave">
-          <input type="checkbox" id="lumiere_st_quicksave" ${s.showChatQuickSave ? 'checked' : ''} />
-          <span>楼层图片右上角显示「存相册 / 工作台」</span>
+        <label class="checkbox_label" for="lumiere_st_floormenu">
+          <input type="checkbox" id="lumiere_st_floormenu" ${s.showFloorMenuBtn ? 'checked' : ''} />
+          <span>楼层操作菜单（...）中显示「光影集」图标</span>
         </label>
         <label class="checkbox_label" for="lumiere_st_fab">
           <input type="checkbox" id="lumiere_st_fab" ${s.showFloatingBtn ? 'checked' : ''} />
@@ -857,8 +780,8 @@ function mountSettingsDrawer() {
   drawer.querySelector('#lumiere_st_prefix')?.addEventListener('change', (e) => {
     saveSettings({ folderPrefix: e.target.value.trim() });
   });
-  drawer.querySelector('#lumiere_st_quicksave')?.addEventListener('change', (e) => {
-    saveSettings({ showChatQuickSave: e.target.checked });
+  drawer.querySelector('#lumiere_st_floormenu')?.addEventListener('change', (e) => {
+    saveSettings({ showFloorMenuBtn: e.target.checked });
   });
   drawer.querySelector('#lumiere_st_fab')?.addEventListener('change', (e) => {
     saveSettings({ showFloatingBtn: e.target.checked });
@@ -868,41 +791,34 @@ function mountSettingsDrawer() {
   });
 }
 
+// 仅在新增 .mes 节点时挂载楼层菜单图标，零布局测量、零滚动卡顿
 let chatObservedEl = null;
-let chatResizeObs = null;
 function bindChatObserver() {
   const chatEl = document.getElementById('chat');
   if (!chatEl || chatObservedEl === chatEl) return;
   chatObservedEl = chatEl;
 
   const obs = new MutationObserver((muts) => {
-    if (overlayEl?.classList.contains('open')) return;
-    const relevant = muts.some(m => {
-      if (m.target?.closest?.('.lumiere-mes-overlay')) return false;
-      if (m.type === 'childList') {
-        for (const n of m.addedNodes) {
-          if (n.nodeType === 1 && !n.classList?.contains('lumiere-mes-overlay') && !n.closest?.('.lumiere-mes-overlay')) return true;
-        }
-        return false;
+    if (!getSettings().showFloorMenuBtn) return;
+    for (const m of muts) {
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.classList?.contains('mes')) mountFloorButtonOnMes(n);
+        else n.querySelectorAll?.('.mes').forEach(mountFloorButtonOnMes);
       }
-      return m.target?.tagName === 'IMG' || m.target?.classList?.contains('mes');
-    });
-    if (relevant) scheduleOverlaySync();
+    }
   });
-  obs.observe(chatEl, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ['src'],
-  });
-  chatEl.addEventListener('load', scheduleOverlaySync, true);
+  obs.observe(chatEl, { childList: true });
 
-  if (window.ResizeObserver) {
-    if (chatResizeObs) chatResizeObs.disconnect();
-    chatResizeObs = new ResizeObserver(scheduleOverlaySync);
-    chatResizeObs.observe(chatEl);
-  }
-  scheduleOverlaySync();
+  // 点开楼层「...」扩展按钮菜单时，兜底确认该楼层图标已挂载
+  chatEl.addEventListener('click', (e) => {
+    if (e.target.closest('.extraMesButtonsHint, .mes_buttons')) {
+      const mes = e.target.closest('.mes');
+      if (mes) mountFloorButtonOnMes(mes);
+    }
+  }, true);
+
+  syncFloorMenuButtons();
 }
 
 let stEventsBound = false;
@@ -913,8 +829,7 @@ function bindSTEvents() {
   stEventsBound = true;
 
   const et = ctx.eventTypes || ctx.event_types || {};
-  const names = [
-    et.APP_READY,
+  const chatEvents = [
     et.CHAT_CHANGED,
     et.CHARACTER_MESSAGE_RENDERED,
     et.USER_MESSAGE_RENDERED,
@@ -925,11 +840,13 @@ function bindSTEvents() {
     et.MORE_MESSAGES_LOADED,
   ].filter(Boolean);
 
-  names.forEach(ev => {
+  if (et.APP_READY) {
+    ctx.eventSource.on(et.APP_READY, () => mountExtensionUI());
+  }
+  chatEvents.forEach(ev => {
     ctx.eventSource.on(ev, () => {
-      mountExtensionUI();
-      setTimeout(scheduleOverlaySync, 120);
-      setTimeout(scheduleOverlaySync, 420);
+      chatVersion++;
+      syncFloorMenuButtons();
     });
   });
 }
@@ -955,15 +872,9 @@ function mountExtensionUI() {
   syncFloatingBtn();
 }
 
-let resizeBound = false;
 function init() {
   mountExtensionUI();
-  if (!resizeBound) {
-    resizeBound = true;
-    window.addEventListener('resize', scheduleOverlaySync);
-  }
-  // 针对手机端延迟渲染菜单/聊天区的兜底重试
-  [600, 1500, 3200, 6000].forEach(ms => setTimeout(mountExtensionUI, ms));
+  [600, 1800, 4000].forEach(ms => setTimeout(mountExtensionUI, ms));
 }
 
 if (document.readyState === 'loading') {

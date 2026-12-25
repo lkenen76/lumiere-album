@@ -92,7 +92,7 @@
       outline: none;
     }
 
-    button { cursor: pointer; padding: 0; }
+    button { cursor: pointer; padding: 0; touch-action: manipulation; }
 
     /* =========================================================
        2. LIQUID GLASS SURFACES & ZERO-COST AMBIENT BACKDROP
@@ -113,8 +113,8 @@
 
     .glass-strong {
       background: var(--glass-fill-strong);
-      backdrop-filter: blur(22px) saturate(170%);
-      -webkit-backdrop-filter: blur(22px) saturate(170%);
+      backdrop-filter: blur(14px) saturate(145%);
+      -webkit-backdrop-filter: blur(14px) saturate(145%);
       border: 1px solid var(--glass-border);
       box-shadow: var(--glass-highlight), var(--glass-shadow);
       transition: background var(--dur-slow) var(--ease-glass), border-color var(--dur-slow) var(--ease-glass);
@@ -1876,11 +1876,13 @@
     }
     .st-tab {
       position: relative;
-      padding: 6px 12px 8px;
+      padding: 5px 8px 7px;
       font-family: var(--ui-serif);
-      font-size: 14px;
+      font-size: 12.5px;
       color: var(--ink-muted);
-      letter-spacing: 0.04em;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+      flex-shrink: 0;
       transition: color var(--dur-fast);
     }
     .st-tab.active { color: var(--ink); font-weight: 500; }
@@ -1961,10 +1963,9 @@
     .st-tile-badge {
       position: absolute; right: 5px; bottom: 5px;
       padding: 2px 6px; border-radius: 999px;
-      background: rgba(20,20,24,0.68);
+      background: rgba(20,20,24,0.74);
       color: #FAF8F4;
       font-size: 10px; letter-spacing: 0.02em;
-      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
     }
     .st-empty-hint {
       padding: 36px 12px;
@@ -2318,7 +2319,7 @@
       <span class="ms-count" id="ms-count">已选 0 张</span>
       <div style="display:inline-flex;align-items:center;gap:6px;">
         <button type="button" class="mini-btn" id="ms-all">全选</button>
-        <button type="button" class="mini-btn" id="ms-cancel" style="background:var(--pill-inv-bg);color:var(--pill-inv-fg);">完成</button>
+        <button type="button" class="mini-btn" id="ms-cancel" style="background:var(--pill-inv-bg);color:var(--pill-inv-fg);">取消</button>
       </div>
     </div>
     <div class="ms-actions">
@@ -2458,21 +2459,21 @@
           <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--ink-line);padding-bottom:2px;">
-        <div class="st-tabs" style="border-bottom:none;padding-bottom:0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;border-bottom:1px solid var(--ink-line);padding-bottom:2px;flex-wrap:nowrap;">
+        <div class="st-tabs" style="border-bottom:none;padding-bottom:0;gap:2px;flex-shrink:0;">
           <button type="button" class="st-tab active" data-sttab="gallery">角色图库</button>
           <button type="button" class="st-tab" data-sttab="chat">当前聊天</button>
         </div>
-        <div style="display:inline-flex;align-items:center;gap:5px;margin-bottom:4px;">
-          <button type="button" class="mini-btn" id="sti-only-new" style="height:26px;padding:0 9px;font-size:11.5px;">仅看未入库</button>
-          <button type="button" class="mini-btn" id="sti-sort-toggle" style="height:26px;padding:0 9px;font-size:11.5px;">最新优先</button>
+        <div style="display:inline-flex;align-items:center;gap:4px;margin-bottom:3px;flex-shrink:0;">
+          <button type="button" class="mini-btn" id="sti-only-new" style="height:24px;padding:0 8px;font-size:11px;white-space:nowrap;">仅未入库</button>
+          <button type="button" class="mini-btn" id="sti-sort-toggle" style="height:24px;padding:0 8px;font-size:11px;white-space:nowrap;">最新优先</button>
         </div>
       </div>
       <div id="sti-gallery-ctrl" style="display:flex;flex-direction:column;gap:8px;">
         <div class="st-prefix-row">
           <input type="text" class="st-prefix-input" id="sti-prefix" placeholder="目录前缀（默认 柏宝绘_）" />
-          <button type="button" class="mini-btn" id="sti-all-folders" style="height:32px;">全部目录</button>
-          <button type="button" class="mini-btn" id="sti-refresh-folders" style="height:32px;">刷新</button>
+          <button type="button" class="mini-btn" id="sti-all-folders" style="height:32px;white-space:nowrap;flex-shrink:0;">全部目录</button>
+          <button type="button" class="mini-btn" id="sti-refresh-folders" style="height:32px;white-space:nowrap;flex-shrink:0;">刷新</button>
         </div>
         <div class="st-folder-strip" id="sti-folders"></div>
       </div>
@@ -5959,17 +5960,24 @@
         document.body.classList.add('in-st');
 
         const stState = {
-          tab: 'gallery',
+          tab: 'gallery', // 'gallery' | 'chat' | 'floor'
           purpose: 'album', // 'album' | 'studio-replace' | 'studio-append'
           sortOrder: 'desc', // 'desc' (最新优先) | 'asc' (最旧优先)
           onlyNew: false,
           showAllFolders: false,
           folders: [],
           activeFolder: '',
+          floorLabel: '',
           rawItems: [],
           items: [],
           selectedKeys: new Set(),
-          autoCat: true
+          autoCat: true,
+          cache: {
+            folders: null,
+            folderImages: new Map(),
+            chatItems: null,
+            chatVersion: -1,
+          }
         };
 
         const stCfg = stBridge.getSettings?.() || {};
@@ -6005,7 +6013,11 @@
           const titleEl = $('#st-import-modal .modal-title');
           const toStudioBtn = $('#sti-to-studio');
           const confirmBtn = $('#sti-confirm');
-          if (stState.purpose === 'studio-replace') {
+          if (stState.tab === 'floor') {
+            titleEl.textContent = stState.floorLabel || '本楼图片';
+            toStudioBtn.style.display = '';
+            confirmBtn.style.display = '';
+          } else if (stState.purpose === 'studio-replace') {
             titleEl.textContent = '从酒馆选图进工作台';
             toStudioBtn.style.display = 'none';
             confirmBtn.style.display = '';
@@ -6037,6 +6049,14 @@
             btn.textContent = n > 0 ? `存入相册 (${n})` : '存入相册';
             sBtn.textContent = n > 0 ? `送入工作台 (${n})` : '送入工作台';
           }
+        };
+
+        // 零重建勾选同步：点击「选当天」「全选未入库」不再销毁重绘整个图片网格，秒级响应！
+        const syncSTSelectionDOM = () => {
+          $('#sti-grid').querySelectorAll('.st-tile[data-skey]').forEach(tile => {
+            tile.classList.toggle('selected', stState.selectedKeys.has(tile.dataset.skey));
+          });
+          updateConfirmBtn();
         };
 
         const sendSTItemsToStudio = async (items, mode = null) => {
@@ -6092,7 +6112,8 @@
           const empty = $('#sti-empty');
           const imported = getImportedSourceKeys();
           const allowDup = stState.purpose !== 'album';
-          const sortedAll = sortSTItems(stState.rawItems, stState.sortOrder, stState.tab);
+          const sortMode = stState.tab === 'chat' ? 'chat' : 'gallery';
+          const sortedAll = sortSTItems(stState.rawItems, stState.sortOrder, sortMode);
           stState.items = (!allowDup && stState.onlyNew)
             ? sortedAll.filter(it => !imported.has(it.sourceKey))
             : sortedAll;
@@ -6101,18 +6122,17 @@
           if (!stState.items.length) {
             empty.style.display = 'block';
             if (!allowDup && stState.onlyNew && sortedAll.length > 0) {
-              empty.textContent = '当前列表已全部入库，关闭右上角「仅看未入库」可查看全部';
+              empty.textContent = '当前列表已全部入库，关闭右上角「仅未入库」可查看全部';
             } else {
               empty.textContent = stState.tab === 'gallery'
                 ? '当前目录暂无图片，可切换上方角色目录或改用「当前聊天」扫描'
-                : '当前聊天楼层中暂未发现图片';
+                : '暂未发现图片';
             }
             updateConfirmBtn();
             return;
           }
           empty.style.display = 'none';
 
-          // 按生成日期分组（方便一眼看出哪天导过、哪天没导）
           const groups = new Map();
           stState.items.forEach(it => {
             const dKey = Number(it.ts) > 0 ? dateFromTs(Number(it.ts)) : 'unknown';
@@ -6141,7 +6161,7 @@
                   if (allOn) stState.selectedKeys.delete(x.sourceKey);
                   else stState.selectedKeys.add(x.sourceKey);
                 });
-                renderSTGrid();
+                syncSTSelectionDOM();
               });
             }
             frag.appendChild(head);
@@ -6152,6 +6172,7 @@
               const timeStr = Number(it.ts) > 0 ? timeFromTs(Number(it.ts)) : '';
               const tile = document.createElement('div');
               tile.className = 'st-tile' + (isDup && !allowDup ? ' imported' : '') + (isSel ? ' selected' : '');
+              tile.dataset.skey = it.sourceKey;
               tile.innerHTML = `
                 <img src="${esc(it.url)}" alt="" loading="lazy" decoding="async" />
                 <div class="st-tile-check"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></div>
@@ -6176,7 +6197,6 @@
           updateConfirmBtn();
         };
 
-        // 后台并发探测缺少时间戳的图片（读取 HTTP Last-Modified，最多前 60 张，不阻塞首屏）
         let probeToken = 0;
         const probeMissingTimestamps = async (items) => {
           if (typeof stBridge.probeImageTimestamp !== 'function') return;
@@ -6198,9 +6218,18 @@
           }
         };
 
-        const loadSTFolderImages = async (folder) => {
+        const loadSTFolderImages = async (folder, forceRefresh = false) => {
           stState.activeFolder = folder;
           stState.selectedKeys.clear();
+          const prefix = $('#sti-prefix').value.trim();
+          const charName = (prefix && folder.startsWith(prefix)) ? folder.slice(prefix.length) : folder;
+
+          if (!forceRefresh && stState.cache.folderImages.has(folder)) {
+            stState.rawItems = stState.cache.folderImages.get(folder).map(x => ({ ...x, charName: x.charName || charName }));
+            renderSTGrid();
+            return;
+          }
+
           stState.rawItems = [];
           stState.items = [];
           $('#sti-grid').innerHTML = '';
@@ -6208,11 +6237,11 @@
           $('#sti-empty').textContent = '正在读取图库...';
           updateConfirmBtn();
 
-          const prefix = $('#sti-prefix').value.trim();
-          const charName = (prefix && folder.startsWith(prefix)) ? folder.slice(prefix.length) : folder;
           try {
             const list = await stBridge.listFolderImages(folder);
-            stState.rawItems = list.map(x => ({ ...x, charName: x.charName || charName }));
+            const enriched = list.map(x => ({ ...x, charName: x.charName || charName }));
+            stState.cache.folderImages.set(folder, enriched);
+            stState.rawItems = enriched;
           } catch (err) {
             console.warn('[Lumière ST] 读取目录失败:', err);
             stState.rawItems = [];
@@ -6221,21 +6250,24 @@
           probeMissingTimestamps(stState.rawItems);
         };
 
-        const renderSTFolders = async () => {
+        const renderSTFolders = async (forceRefresh = false) => {
           const strip = $('#sti-folders');
-          strip.innerHTML = '';
-          $('#sti-grid').innerHTML = '';
-          $('#sti-empty').style.display = 'block';
-          $('#sti-empty').textContent = '正在读取角色目录...';
-
           const prefix = $('#sti-prefix').value.trim();
           stBridge.saveSettings?.({ folderPrefix: prefix, autoCategorize: stState.autoCat, sortOrder: stState.sortOrder });
 
-          let allFolders = [];
-          try {
-            allFolders = await stBridge.listFolders();
-          } catch (err) {
-            console.warn('[Lumière ST] 获取目录列表失败:', err);
+          let allFolders = stState.cache.folders;
+          if (forceRefresh || !Array.isArray(allFolders)) {
+            strip.innerHTML = '';
+            $('#sti-grid').innerHTML = '';
+            $('#sti-empty').style.display = 'block';
+            $('#sti-empty').textContent = '正在读取角色目录...';
+            try {
+              allFolders = await stBridge.listFolders();
+              stState.cache.folders = allFolders;
+            } catch (err) {
+              console.warn('[Lumière ST] 获取目录列表失败:', err);
+              allFolders = [];
+            }
           }
 
           const filtered = (!stState.showAllFolders && prefix)
@@ -6243,42 +6275,59 @@
             : allFolders;
 
           stState.folders = filtered;
+          strip.innerHTML = '';
           if (!filtered.length) {
+            $('#sti-grid').innerHTML = '';
+            $('#sti-empty').style.display = 'block';
             $('#sti-empty').textContent = prefix
               ? `未找到以「${prefix}」开头的图库目录，可点「全部目录」或切换到「当前聊天」`
               : 'user/images/ 下暂无图库目录，可切换到「当前聊天」扫描';
+            updateConfirmBtn();
             return;
           }
 
           const curChar = stBridge.getCurrentCharName?.() || '';
-          let defaultFolder = filtered[0];
-          if (curChar) {
+          let targetFolder = (stState.activeFolder && filtered.includes(stState.activeFolder))
+            ? stState.activeFolder
+            : filtered[0];
+          if (!stState.activeFolder && curChar) {
             const exact = filtered.find(f => f === (prefix + curChar) || f === curChar);
-            if (exact) defaultFolder = exact;
+            if (exact) targetFolder = exact;
           }
 
           filtered.forEach(folder => {
             const b = document.createElement('button');
             b.type = 'button';
-            b.className = 'cat-pill' + (folder === defaultFolder ? ' active' : '');
+            b.className = 'cat-pill' + (folder === targetFolder ? ' active' : '');
             b.textContent = (prefix && folder.startsWith(prefix) && folder.length > prefix.length)
               ? folder.slice(prefix.length)
               : folder;
             b.title = folder;
             b.addEventListener('click', () => {
+              if (stState.activeFolder === folder && stState.cache.folderImages.has(folder)) return;
               strip.querySelectorAll('.cat-pill').forEach(x => x.classList.remove('active'));
               b.classList.add('active');
-              loadSTFolderImages(folder);
+              loadSTFolderImages(folder, false);
             });
             strip.appendChild(b);
           });
 
-          await loadSTFolderImages(defaultFolder);
+          await loadSTFolderImages(targetFolder, forceRefresh);
         };
 
-        const loadSTChatImages = () => {
+        const loadSTChatImages = (forceRefresh = false) => {
           stState.selectedKeys.clear();
-          stState.rawItems = stBridge.scanChatImages() || [];
+          const curVer = stBridge.getChatVersion?.() ?? 0;
+          if (!forceRefresh && Array.isArray(stState.cache.chatItems) && stState.cache.chatVersion === curVer) {
+            stState.rawItems = stState.cache.chatItems;
+            $('#sti-chat-status').textContent = `当前对话共发现 ${stState.rawItems.length} 张图片`;
+            renderSTGrid();
+            return;
+          }
+          const scanned = stBridge.scanChatImages() || [];
+          stState.cache.chatItems = scanned;
+          stState.cache.chatVersion = curVer;
+          stState.rawItems = scanned;
           $('#sti-chat-status').textContent = `当前对话共发现 ${stState.rawItems.length} 张图片`;
           renderSTGrid();
           probeMissingTimestamps(stState.rawItems);
@@ -6290,14 +6339,16 @@
           stState.selectedKeys.clear();
           if (forceTab === 'gallery' || forceTab === 'chat') {
             stState.tab = forceTab;
+          } else if (stState.tab === 'floor') {
+            stState.tab = 'gallery';
           }
           document.querySelectorAll('#st-import-modal .st-tab').forEach(b => b.classList.toggle('active', b.dataset.sttab === stState.tab));
           $('#sti-gallery-ctrl').style.display = stState.tab === 'gallery' ? 'flex' : 'none';
           $('#sti-chat-ctrl').style.display = stState.tab === 'chat' ? 'flex' : 'none';
           updatePurposeUI();
           $('#st-import-modal').classList.add('open');
-          if (stState.tab === 'gallery') renderSTFolders();
-          else loadSTChatImages();
+          if (stState.tab === 'gallery') renderSTFolders(false);
+          else loadSTChatImages(false);
         };
 
         $('#btn-st-close').addEventListener('click', () => stBridge.close());
@@ -6323,9 +6374,10 @@
             document.querySelectorAll('#st-import-modal .st-tab').forEach(b => b.classList.toggle('active', b === btn));
             $('#sti-gallery-ctrl').style.display = stState.tab === 'gallery' ? 'flex' : 'none';
             $('#sti-chat-ctrl').style.display = stState.tab === 'chat' ? 'flex' : 'none';
+            updatePurposeUI();
             animateSTPanel(stState.tab === 'gallery' ? 'left' : 'right');
-            if (stState.tab === 'gallery') renderSTFolders();
-            else loadSTChatImages();
+            if (stState.tab === 'gallery') renderSTFolders(false);
+            else loadSTChatImages(false);
           });
         });
 
@@ -6348,11 +6400,14 @@
           const b = $('#sti-all-folders');
           b.style.background = stState.showAllFolders ? 'var(--pill-inv-bg)' : 'var(--ink-subtle)';
           b.style.color = stState.showAllFolders ? 'var(--pill-inv-fg)' : 'var(--ink)';
-          renderSTFolders();
+          renderSTFolders(false);
         });
-        $('#sti-refresh-folders').addEventListener('click', renderSTFolders);
-        $('#sti-prefix').addEventListener('keydown', (e) => { if (e.key === 'Enter') renderSTFolders(); });
-        $('#sti-rescan-chat').addEventListener('click', loadSTChatImages);
+        $('#sti-refresh-folders').addEventListener('click', () => {
+          if (stState.activeFolder) stState.cache.folderImages.delete(stState.activeFolder);
+          renderSTFolders(true);
+        });
+        $('#sti-prefix').addEventListener('keydown', (e) => { if (e.key === 'Enter') renderSTFolders(false); });
+        $('#sti-rescan-chat').addEventListener('click', () => loadSTChatImages(true));
 
         $('#sti-auto-cat').addEventListener('click', () => {
           stState.autoCat = !stState.autoCat;
@@ -6368,7 +6423,7 @@
           const allSelected = candidates.every(it => stState.selectedKeys.has(it.sourceKey));
           if (allSelected) stState.selectedKeys.clear();
           else candidates.forEach(it => stState.selectedKeys.add(it.sourceKey));
-          renderSTGrid();
+          syncSTSelectionDOM();
         });
 
         const dispatchToStudio = async (picked, isAppend = false) => {
@@ -6418,6 +6473,26 @@
         window.LumiereOpenImportFromST = (tab = null, purpose = 'album') => {
           openSTImportModal(tab, purpose);
         };
+        window.LumiereOpenFloorImport = (items, label = '本楼图片') => {
+          closeMoreMenu();
+          stState.tab = 'floor';
+          stState.purpose = 'album';
+          stState.floorLabel = label;
+          stState.rawItems = Array.isArray(items) ? items : [];
+          stState.selectedKeys.clear();
+          // 默认自动勾选本楼全部未入库照片，点一下就能直接存入或进工作台
+          const imported = getImportedSourceKeys();
+          stState.rawItems.forEach(it => {
+            if (!imported.has(it.sourceKey)) stState.selectedKeys.add(it.sourceKey);
+          });
+          document.querySelectorAll('#st-import-modal .st-tab').forEach(b => b.classList.remove('active'));
+          $('#sti-gallery-ctrl').style.display = 'none';
+          $('#sti-chat-ctrl').style.display = 'none';
+          updatePurposeUI();
+          $('#st-import-modal').classList.add('open');
+          renderSTGrid();
+          probeMissingTimestamps(stState.rawItems);
+        };
         window.LumiereOpenStudioDirect = async (stItems = null) => {
           if (state.lockEnabled && !state.unlocked) {
             toast('相册已上锁，请先解锁');
@@ -6431,7 +6506,6 @@
           }
         };
       }
-
 
       /* =========================================================
          17. ALBUM PICKER FOR STUDIO (从光影集相册选图进工作台)
@@ -6476,6 +6550,7 @@
           list.forEach(p => {
             const tile = document.createElement('div');
             tile.className = 'st-tile' + (apState.selected.has(p.id) ? ' selected' : '');
+            tile.dataset.pid = p.id;
             tile.innerHTML = `
               <img src="${thumbSrc(p)}" alt="" loading="lazy" decoding="async" />
               <div class="st-tile-check"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></div>
@@ -6539,7 +6614,10 @@
           const allOn = list.every(p => apState.selected.has(p.id));
           if (allOn) list.forEach(p => apState.selected.delete(p.id));
           else list.forEach(p => apState.selected.add(p.id));
-          renderApGrid();
+          $('#ap-grid').querySelectorAll('.st-tile[data-pid]').forEach(t => {
+            t.classList.toggle('selected', apState.selected.has(t.dataset.pid));
+          });
+          updateApFooter();
         });
         $('#ap-confirm').addEventListener('click', async () => {
           const picked = state.photos.filter(p => apState.selected.has(p.id));
