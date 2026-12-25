@@ -1,4 +1,4 @@
-/* 光影集 · Lumière — SillyTavern Native Extension Styles (v1.24.0) */
+/* 光影集 · Lumière — SillyTavern Native Extension Styles (v1.25.0) */
 html.lumiere-open body {
   overflow: hidden !important;
   overscroll-behavior: none !important;
@@ -117,4 +117,12 @@ html.lumiere-open body {
 .lumiere-qr-item code {
   font-size: 12px;
   opacity: 0.9;
+}
+
+/* 全屏展开后暂停酒馆底层绘制（visibility:hidden 完整保留聊天滚动位置，零 GPU 重绘负担） */
+html.lumiere-settled #sheld,
+html.lumiere-settled #top-bar,
+html.lumiere-settled #bg1,
+html.lumiere-settled #bg_custom {
+  visibility: hidden !important;
 }
