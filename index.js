@@ -76,61 +76,127 @@ function normalizeSourceKey(url, folder = '', filename = '') {
   }
 }
 
-function parseTimestampFromFilename(name) {
+const MIN_VALID_TS = Date.UTC(2020, 0, 1);
+
+function isSaneTimestamp(ts) {
+  const n = Number(ts);
+  return Number.isFinite(n) && n >= MIN_VALID_TS && n <= (Date.now() + 86400000);
+}
+
+function parseSTDate(val) {
+  if (!val) return 0;
+  if (typeof val === 'number') {
+    const ms = val < 1e11 ? val * 1000 : val;
+    return isSaneTimestamp(ms) ? ms : 0;
+  }
+  let s = String(val).trim();
+  if (!s) return 0;
+  if (/^\d{10,13}$/.test(s)) {
+    const n = Number(s);
+    const ms = s.length === 10 ? n * 1000 : n;
+    return isSaneTimestamp(ms) ? ms : 0;
+  }
+  let m = /(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[\s@T]+(\d{1,2})[:h时](\d{1,2})(?:[:m分](\d{1,2}))?)?/.exec(s);
+  if (m) {
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0));
+    if (isSaneTimestamp(dt.getTime())) return dt.getTime();
+  }
+  s = s.replace(/(\d{1,2}:\d{2})(am|pm)/i, '$1 $2').replace(/@/g, ' ');
+  const parsed = Date.parse(s);
+  return isSaneTimestamp(parsed) ? parsed : 0;
+}
+
+// 仅在 HTTP Last-Modified 不可用时作为最后兜底：严格匹配带分隔符的 202x 日期，绝不误匹配 NAI 随机种子！
+function parseStrictFilenameDate(name) {
   if (!name) return 0;
   const s = decodeURIComponent(String(name));
-  // 1) 常见 YYYYMMDD_HHMMSS / YYYY-MM-DD-HH-mm-ss
-  let m = /(20\d{2})[-_]?([01]\d)[-_]?([0-3]\d)(?:[-_T\s]([0-2]\d)[-_: ]?([0-5]\d)(?:[-_: ]?([0-5]\d))?)?/.exec(s);
+  let m = /(?:^|[^\d])(202\d)[-_](0[1-9]|1[0-2])[-_](0[1-9]|[12]\d|3[01])(?:[-_T\s]([01]\d|2[0-3])[-_:]?([0-5]\d)(?:[-_:]?([0-5]\d))?)?(?:[^\d]|$)/.exec(s);
   if (m) {
-    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
-    const hh = Number(m[4] || 0), mm = Number(m[5] || 0), ss = Number(m[6] || 0);
-    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
-      const dt = new Date(y, mo - 1, d, hh, mm, ss);
-      if (!Number.isNaN(dt.getTime())) return dt.getTime();
-    }
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0));
+    if (isSaneTimestamp(dt.getTime())) return dt.getTime();
   }
-  // 2) 13位毫秒级时间戳 (2020-2035 区间)
-  m = /(?:^|[^\d])(1[6-9]\d{11}|20\d{11})(?:[^\d]|$)/.exec(s);
-  if (m) return Number(m[1]);
-  // 3) 10位秒级时间戳
-  m = /(?:^|[^\d])(1[6-9]\d{8}|20\d{8})(?:[^\d]|$)/.exec(s);
-  if (m) return Number(m[1]) * 1000;
+  m = /(?:^|[^\d])(202\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[-_]([01]\d)([0-5]\d)([0-5]\d)(?:[^\d]|$)/.exec(s);
+  if (m) {
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+    if (isSaneTimestamp(dt.getTime())) return dt.getTime();
+  }
+  m = /(?:^|[^\d])(1[5-9]\d{11})(?:[^\d]|$)/.exec(s);
+  if (m && isSaneTimestamp(Number(m[1]))) return Number(m[1]);
   return 0;
 }
 
-function extractItemTimestamp(item, fallbackName = '') {
-  if (item && typeof item === 'object') {
-    for (const k of ['mtimeMs', 'mtime', 'lastModified', 'modified', 'createdAt', 'created', 'date', 'timestamp']) {
-      const v = item[k];
-      if (typeof v === 'number' && v > 0) return v < 1e12 ? v * 1000 : v;
-      if (typeof v === 'string') {
-        const parsed = Date.parse(v);
-        if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-      }
-    }
+function extractApiItemTimestamp(item) {
+  if (!item || typeof item !== 'object') return 0;
+  for (const k of ['mtimeMs', 'mtime', 'lastModified', 'modified', 'createdAt', 'created', 'date', 'timestamp']) {
+    const t = parseSTDate(item[k]);
+    if (t > 0) return t;
   }
-  return parseTimestampFromFilename(fallbackName);
+  return 0;
 }
 
-function resolveImageUrl(folder, item, dirIndex = 0) {
+function buildChatImageTimeMap() {
+  const map = new Map();
+  const ctx = getSTContext();
+  const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  const urlRe = /(?:\/?user\/images\/[^\s\x22\x27<>)\]]+\.(?:png|jpe?g|webp|gif|avif))/gi;
+
+  const recordUrl = (rawUrl, ts) => {
+    if (!rawUrl || !ts) return;
+    const u = rawUrl.startsWith('user/images/') ? '/' + rawUrl : rawUrl;
+    const key = normalizeSourceKey(u);
+    if (!map.has(key)) map.set(key, ts);
+  };
+
+  const scanObj = (obj, ts, depth = 0) => {
+    if (!obj || depth > 4) return;
+    if (typeof obj === 'string') {
+      const matches = obj.match(urlRe);
+      if (matches) matches.forEach(m => recordUrl(m, ts));
+      else if (/^(https?:|\/user\/images\/|user\/images\/)/i.test(obj) && /\.(png|jpe?g|webp|gif|avif)(\?|$)/i.test(obj)) {
+        recordUrl(obj, ts);
+      }
+      return;
+    }
+    if (Array.isArray(obj)) { obj.forEach(v => scanObj(v, ts, depth + 1)); return; }
+    if (typeof obj === 'object') {
+      for (const v of Object.values(obj)) scanObj(v, ts, depth + 1);
+    }
+  };
+
+  for (const msg of chat) {
+    if (!msg) continue;
+    const ts = parseSTDate(msg.send_date || msg.gen_finished || msg.gen_started);
+    if (!ts) continue;
+    if (typeof msg.mes === 'string') scanObj(msg.mes, ts, 0);
+    if (msg.extra) scanObj(msg.extra, ts, 0);
+  }
+  return map;
+}
+
+function resolveImageUrl(folder, item, dirIndex = 0, chatTimeMap = null) {
   const raw = typeof item === 'string'
     ? item
     : (item?.path || item?.src || item?.url || item?.name || '');
   if (!raw) return null;
   const cleanName = raw.split('/').pop()?.split('?')[0] || 'image';
-  const ts = extractItemTimestamp(item, cleanName);
+  let url = raw;
+  let sourceKey = '';
   if (/^(https?:|data:|blob:)/i.test(raw)) {
-    return { url: raw, name: cleanName, sourceKey: normalizeSourceKey(raw), ts, dirIndex };
+    sourceKey = normalizeSourceKey(raw);
+  } else if (raw.startsWith('/')) {
+    sourceKey = normalizeSourceKey(raw);
+  } else if (raw.startsWith('user/images/')) {
+    url = '/' + raw;
+    sourceKey = normalizeSourceKey(url);
+  } else {
+    url = `/user/images/${encodeURIComponent(folder)}/${encodeURIComponent(raw)}`;
+    sourceKey = normalizeSourceKey(url, folder, raw);
   }
-  if (raw.startsWith('/')) {
-    return { url: raw, name: cleanName, sourceKey: normalizeSourceKey(raw), ts, dirIndex };
-  }
-  if (raw.startsWith('user/images/')) {
-    const url = '/' + raw;
-    return { url, name: cleanName, sourceKey: normalizeSourceKey(url), ts, dirIndex };
-  }
-  const url = `/user/images/${encodeURIComponent(folder)}/${encodeURIComponent(raw)}`;
-  return { url, name: cleanName, sourceKey: normalizeSourceKey(url, folder, raw), ts, dirIndex };
+  // 优先取接口真实 mtime，其次取该图在当前聊天楼层的 send_date；都不存在则先置 0，交由 HEAD Last-Modified 精准获取
+  const apiTs = extractApiItemTimestamp(item);
+  const chatTs = chatTimeMap?.get(sourceKey) || 0;
+  const ts = apiTs || chatTs || 0;
+  return { url, name: cleanName, sourceKey, ts, dirIndex };
 }
 
 async function listFolders() {
@@ -160,12 +226,12 @@ async function listFolderImages(folder) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   const arr = Array.isArray(data) ? data : (Array.isArray(data?.images) ? data.images : []);
+  const chatTimeMap = buildChatImageTimeMap();
   const out = [];
   arr.forEach((item, idx) => {
-    const resolved = resolveImageUrl(folder, item, idx);
+    const resolved = resolveImageUrl(folder, item, idx, chatTimeMap);
     if (resolved) out.push({ ...resolved, folder });
   });
-  // 返回包含 dirIndex 和 ts 的原始列表，默认由相册端按最新优先倒序排列
   return out;
 }
 
@@ -179,45 +245,125 @@ function isCandidateChatImg(img) {
 }
 
 function scanChatImages() {
-  const chatEl = document.getElementById('chat');
-  if (!chatEl) return [];
   const defaultChar = getCurrentCharName();
   const seen = new Set();
   const items = [];
   let seq = 0;
 
-  const collectFromImg = (img, mesEl) => {
-    if (!isCandidateChatImg(img)) return;
-    const src = img.currentSrc || img.getAttribute('src') || '';
-    const w = img.naturalWidth || img.clientWidth || 0;
-    const h = img.naturalHeight || img.clientHeight || 0;
-    if (w > 0 && h > 0 && Math.max(w, h) < 72) return;
-    const skey = normalizeSourceKey(src);
-    if (seen.has(skey)) return;
+  const pushItem = (rawUrl, charName, ts = 0) => {
+    if (!rawUrl || typeof rawUrl !== 'string') return;
+    let url = rawUrl.trim();
+    if (!url || url.startsWith('data:image/svg')) return;
+    if (url.startsWith('user/images/')) url = '/' + url;
+    if (/\/(avatars|img\/|css\/|assets\/icons)/i.test(url) && !url.includes('/user/images/')) return;
+    const skey = normalizeSourceKey(url);
+    if (seen.has(skey)) {
+      if (ts > 0) {
+        const exist = items.find(x => x.sourceKey === skey);
+        if (exist && !exist.ts) exist.ts = ts;
+      }
+      return;
+    }
     seen.add(skey);
-    const mesChar = mesEl?.getAttribute('ch_name') || defaultChar;
     items.push({
-      url: src,
-      name: src.split('/').pop()?.split('?')[0] || 'chat_image',
+      url,
+      name: url.split('/').pop()?.split('?')[0] || 'chat_image',
       folder: '',
-      charName: mesChar || '',
+      charName: charName || defaultChar || '',
       sourceKey: skey,
-      ts: 0,
+      ts: isSaneTimestamp(ts) ? ts : 0,
       dirIndex: seq++,
     });
   };
 
-  chatEl.querySelectorAll('.mes').forEach((mesEl) => {
-    mesEl.querySelectorAll('img').forEach(img => collectFromImg(img, mesEl));
-    // 兼容同源前端渲染 iframe（如 JS-Slash-Runner / TH-render）
-    mesEl.querySelectorAll('iframe').forEach((ifr) => {
-      try {
-        ifr.contentDocument?.querySelectorAll('img').forEach(img => collectFromImg(img, mesEl));
-      } catch (_) {}
-    });
+  // 层 1：直接扫描 SillyTavern context.chat 全量消息数据（含未渲染楼层、mes.extra.media / image、markdown、HTML、柏宝绘字段）
+  const ctx = getSTContext();
+  const chatArr = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  const imgTagRe = /<img[^>]+src=[\x22\x27]([^\x22\x27]+)[\x22\x27]/gi;
+  const mdImgRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+[\x22\x27][^\x22\x27]*[\x22\x27])?\)/gi;
+  const userImgRe = /(?:\/?user\/images\/[^\s\x22\x27<>)\]]+\.(?:png|jpe?g|webp|gif|avif))/gi;
+
+  const scanExtraAny = (obj, charName, ts, depth = 0) => {
+    if (!obj || depth > 5) return;
+    if (typeof obj === 'string') {
+      const uMatches = obj.match(userImgRe);
+      if (uMatches) uMatches.forEach(u => pushItem(u, charName, ts));
+      else if (/^(https?:\/\/|data:image\/(?!svg)|blob:|\/user\/images\/|user\/images\/)/i.test(obj)) {
+        if (obj.startsWith('data:image/') || obj.startsWith('blob:') || /\.(png|jpe?g|webp|gif|avif)(\?|$)/i.test(obj)) {
+          pushItem(obj, charName, ts);
+        }
+      }
+      return;
+    }
+    if (Array.isArray(obj)) { obj.forEach(v => scanExtraAny(v, charName, ts, depth + 1)); return; }
+    if (typeof obj === 'object') {
+      if (typeof obj.url === 'string' && (!obj.type || String(obj.type).includes('image'))) {
+        pushItem(obj.url, charName, ts);
+      }
+      for (const [k, v] of Object.entries(obj)) {
+        if (k === 'avatar' || k === 'thumbnail_avatar') continue;
+        scanExtraAny(v, charName, ts, depth + 1);
+      }
+    }
+  };
+
+  chatArr.forEach((msg) => {
+    if (!msg) return;
+    const cName = msg.is_user ? defaultChar : (msg.name || defaultChar);
+    const ts = parseSTDate(msg.send_date || msg.gen_finished || msg.gen_started);
+    if (msg.extra) {
+      if (typeof msg.extra.image === 'string') pushItem(msg.extra.image, cName, ts);
+      scanExtraAny(msg.extra, cName, ts, 0);
+    }
+    if (typeof msg.mes === 'string' && msg.mes) {
+      let m;
+      imgTagRe.lastIndex = 0;
+      while ((m = imgTagRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts);
+      mdImgRe.lastIndex = 0;
+      while ((m = mdImgRe.exec(msg.mes)) !== null) pushItem(m[1], cName, ts);
+      const uMatches = msg.mes.match(userImgRe);
+      if (uMatches) uMatches.forEach(u => pushItem(u, cName, ts));
+    }
   });
 
-  // dirIndex 越大越靠后（即越新），交由 sortSTItems 按「最新优先」倒序
+  // 层 2：扫描当前聊天 DOM（含 Shadow DOM、同源 iframe、CSS background-image、柏宝绘渲染卡片）
+  const chatEl = document.getElementById('chat');
+  if (chatEl) {
+    const collectDomRoot = (root, mesEl, mesChar, mesTs) => {
+      if (!root) return;
+      root.querySelectorAll('img').forEach((img) => {
+        if (!isCandidateChatImg(img)) return;
+        const src = img.currentSrc || img.getAttribute('src') || '';
+        const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
+        if (nw > 0 && nh > 0 && Math.max(nw, nh) < 64) return;
+        pushItem(src, mesChar, mesTs);
+      });
+      root.querySelectorAll('[style*="background"]').forEach((el) => {
+        if (el.closest('.avatar, .mes_buttons, .extraMesButtons, .mesAvatarWrapper')) return;
+        const bg = el.style.backgroundImage || '';
+        const bm = /url\([\x22\x27]?([^\x22\x27)]+)[\x22\x27]?\)/i.exec(bg);
+        if (bm && bm[1]) pushItem(bm[1], mesChar, mesTs);
+      });
+      root.querySelectorAll('*').forEach((el) => {
+        if (el.shadowRoot) collectDomRoot(el.shadowRoot, mesEl, mesChar, mesTs);
+      });
+      root.querySelectorAll('iframe').forEach((ifr) => {
+        try {
+          if (ifr.contentDocument) collectDomRoot(ifr.contentDocument, mesEl, mesChar, mesTs);
+        } catch (_) {}
+      });
+    };
+
+    chatEl.querySelectorAll('.mes').forEach((mesEl) => {
+      const mesId = Number(mesEl.getAttribute('mesid'));
+      const chatMsg = (!Number.isNaN(mesId) && chatArr[mesId]) ? chatArr[mesId] : null;
+      const mesChar = mesEl.getAttribute('ch_name') || chatMsg?.name || defaultChar;
+      const domTimeText = mesEl.querySelector('.timestamp')?.textContent || mesEl.getAttribute('send_date') || '';
+      const mesTs = parseSTDate(chatMsg?.send_date || domTimeText);
+      collectDomRoot(mesEl, mesEl, mesChar, mesTs);
+    });
+  }
+
   return items;
 }
 
@@ -236,16 +382,16 @@ async function fetchImageWithMeta(url) {
   return { blob, lastModified: Number.isNaN(lastModified) ? 0 : lastModified };
 }
 
-async function probeImageTimestamp(url) {
+async function probeImageTimestamp(url, fallbackName = '') {
   try {
     const res = await fetch(url, { method: 'HEAD', credentials: 'same-origin' });
     const lm = res.headers.get('last-modified');
     if (lm) {
       const t = Date.parse(lm);
-      if (!Number.isNaN(t) && t > 0) return t;
+      if (isSaneTimestamp(t)) return t;
     }
   } catch (_) {}
-  return 0;
+  return parseStrictFilenameDate(fallbackName || url);
 }
 
 /* ======================== IFRAME OVERLAY ======================== */
