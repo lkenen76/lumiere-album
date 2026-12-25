@@ -1,4 +1,4 @@
-// 光影集 · Lumière — SillyTavern Native Extension (v1.25.0)
+// 光影集 · Lumière — SillyTavern Native Extension (v1.25.1)
 // 100% 相对路径接口，适配手机 Termux / PC / 云端全设备与多账号
 
 const MODULE_NAME = 'lumiere_album';

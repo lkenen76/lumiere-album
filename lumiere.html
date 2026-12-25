@@ -4770,7 +4770,8 @@
       let studioFrame = null, studioReady = null, lastSavedId = null, directStudioFromST = false, pendingStudioSTItems = null, pendingStudioAlbumPhotos = null, studioSettleTimer = 0;
       function markStudioOpenUI() {
         clearTimeout(studioSettleTimer);
-        markStudioOpenUI();
+        document.body.classList.add('studio-active');
+        $('#studio-frame-wrap').classList.add('open');
         studioSettleTimer = setTimeout(() => {
           if ($('#studio-frame-wrap').classList.contains('open')) document.body.classList.add('studio-settled');
         }, 380);
